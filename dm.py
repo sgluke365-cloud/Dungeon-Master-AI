@@ -1,0 +1,1477 @@
+#!/usr/bin/env python3
+"""Local Dungeon Master: a solo tabletop RPG run by an AI model on your own computer.
+
+Needs Python 3.9+ and Ollama (https://ollama.com) with the "dungeon-master" model
+built by ./setup.sh. No other packages.
+
+    python3 dm.py                      continue a saved game or start a new one
+    python3 dm.py --new                start a new game straight away
+    python3 dm.py --model gemma4:12b   use any Ollama model directly
+
+The model tells the story. This script does what language models are bad at:
+real dice, the character sheet, hit points, inventory, saving, and remembering
+the story once it no longer fits in the model's context window.
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import os
+import random
+import re
+import shutil
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+from typing import Callable, List, Optional, Tuple
+
+try:
+    import readline  # noqa: F401  arrow keys and history at the prompt
+except ImportError:  # pragma: no cover
+    pass
+
+
+# --------------------------------------------------------------------------- terminal
+
+COLOR = sys.stdout.isatty() and "NO_COLOR" not in os.environ
+BOLD, DIM, ITALIC = "1", "2", "3"
+RED, GREEN, YELLOW, BLUE, MAGENTA, CYAN = "31", "32", "33", "34", "35", "36"
+
+
+def paint(text: str, *codes: str) -> str:
+    if not COLOR or not codes:
+        return text
+    return "\033[" + ";".join(codes) + "m" + text + "\033[0m"
+
+
+def term_width() -> int:
+    cols = shutil.get_terminal_size((90, 24)).columns
+    if cols < 30:  # some terminals report 0 columns
+        cols = 90
+    return min(cols, 96) - 2
+
+
+def prompt_text() -> str:
+    if not COLOR:
+        return "> "
+    # \001 and \002 tell readline the colour codes take no space on screen.
+    return "\001\033[1;36m\002> \001\033[0m\002"
+
+
+def ask(question: str, default: str = "") -> str:
+    try:
+        answer = input(question).strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        sys.exit(0)
+    return answer or default
+
+
+# --------------------------------------------------------------------------- dice
+
+RNG = random.SystemRandom()  # real randomness from the operating system
+DICE_RE = re.compile(r"^\s*(\d*)\s*d\s*(\d+)\s*(?:([+-])\s*(\d+))?\s*$", re.I)
+
+
+def die(sides: int) -> int:
+    return RNG.randint(1, sides)
+
+
+def roll_dice(expr: str) -> Tuple[int, str]:
+    """Roll an expression like '2d6+3'. Returns (total, 'rolls + modifier' text)."""
+    m = DICE_RE.match(expr)
+    if not m:
+        raise ValueError(f"'{expr}' isn't a dice roll. Try something like 1d20+3 or 2d6.")
+    count, sides = int(m.group(1) or 1), int(m.group(2))
+    if not (1 <= count <= 100 and 2 <= sides <= 1000):
+        raise ValueError("That's a lot of dice. Keep it to 100 dice of up to 1000 sides.")
+    modifier = int(m.group(4) or 0) * (-1 if m.group(3) == "-" else 1)
+    rolls = [die(sides) for _ in range(count)]
+    detail = " + ".join(str(r) for r in rolls)
+    if count > 1:
+        detail = f"({detail})"
+    if modifier:
+        detail += f" {'+' if modifier > 0 else '-'} {abs(modifier)}"
+    return sum(rolls) + modifier, detail
+
+
+def dice_tray() -> str:
+    """Pre-rolled dice the DM must use for enemies and random events."""
+    tray = [(20, 6), (12, 2), (10, 3), (8, 4), (6, 6), (4, 4), (100, 2)]
+    return "  ".join(f"d{s}: " + ", ".join(str(die(s)) for _ in range(n)) for s, n in tray)
+
+
+# --------------------------------------------------------------------------- rules
+
+STATS = ["STR", "DEX", "CON", "INT", "WIS", "CHA"]
+STAT_NAMES = {"STR": "Strength", "DEX": "Dexterity", "CON": "Constitution",
+              "INT": "Intelligence", "WIS": "Wisdom", "CHA": "Charisma"}
+SKILLS = {
+    "athletics": "STR", "acrobatics": "DEX", "stealth": "DEX", "sleight": "DEX",
+    "lockpicking": "DEX", "arcana": "INT", "history": "INT", "investigation": "INT",
+    "nature": "INT", "religion": "INT", "perception": "WIS", "insight": "WIS",
+    "survival": "WIS", "medicine": "WIS", "animal": "WIS", "persuasion": "CHA",
+    "deception": "CHA", "intimidation": "CHA", "performance": "CHA",
+}
+XP_TABLE = [0, 300, 900, 2700, 6500, 14000, 23000, 34000, 48000, 64000]  # level cap 10
+
+CLASSES = {
+    "Fighter": {
+        "blurb": "tough, armored, hits hard",
+        "hit_die": 10,
+        "priority": ["STR", "CON", "DEX", "WIS", "CHA", "INT"],
+        "ac": ("fixed", 16),
+        "attack": {"name": "Longsword", "stat": "STR", "damage": "1d8"},
+        "features": ["Second Wind: once per rest, heal 1d10 + level"],
+        "items": ["Longsword", "Chain mail", "Backpack", "Rations", "Torch", "Torch",
+                  "Healing potion"],
+    },
+    "Rogue": {
+        "blurb": "sneaky, quick, deadly from the shadows",
+        "hit_die": 8,
+        "priority": ["DEX", "CON", "CHA", "WIS", "INT", "STR"],
+        "ac": ("dex", 11),
+        "attack": {"name": "Shortsword", "stat": "DEX", "damage": "1d6"},
+        "features": ["Sneak Attack: +1d6 damage once per turn when the target is distracted "
+                     "or caught unaware",
+                     "Expert at stealth, lockpicking and spotting traps"],
+        "items": ["Shortsword", "Dagger", "Dagger", "Leather armor", "Thieves' tools",
+                  "Rope (50 ft)", "Healing potion"],
+    },
+    "Wizard": {
+        "blurb": "fragile, but commands arcane magic",
+        "hit_die": 6,
+        "priority": ["INT", "CON", "DEX", "WIS", "CHA", "STR"],
+        "ac": ("dex", 10),
+        "attack": {"name": "Fire Bolt", "stat": "INT", "damage": "1d10"},
+        "features": ["Spells: Fire Bolt (at will), Magic Missile (three 1d4+1 darts that never "
+                     "miss), Sleep, Shield. 2 spell slots, restored by a long rest"],
+        "items": ["Spellbook", "Quarterstaff", "Arcane focus", "Ink and quill", "Rations",
+                  "Healing potion"],
+    },
+    "Cleric": {
+        "blurb": "divine healer and holy warrior",
+        "hit_die": 8,
+        "priority": ["WIS", "CON", "STR", "CHA", "DEX", "INT"],
+        "ac": ("fixed", 16),
+        "attack": {"name": "Mace", "stat": "STR", "damage": "1d6"},
+        "features": ["Spells: Sacred Flame (at will, 1d8 radiant), Cure Wounds (heal 1d8 + WIS), "
+                     "Bless, Guiding Bolt. 2 spell slots, restored by a long rest"],
+        "items": ["Mace", "Scale mail", "Shield", "Holy symbol", "Rations", "Healing potion"],
+    },
+}
+
+SETTINGS = [
+    ("Classic fantasy", "a classic high-fantasy realm of taverns, ancient ruins, "
+                        "scheming nobles and dragons"),
+    ("Grim and dark", "a grim, rain-soaked land of plague villages, cursed forests and "
+                      "hard moral choices"),
+    ("Cosmic horror", "a fog-bound coastal region where something old stirs beneath the "
+                      "sea and people's sanity frays"),
+    ("Pirates and islands", "a sun-bleached archipelago of pirate havens, sunken treasure, "
+                            "storms and sea monsters"),
+]
+
+
+def mod(score: int) -> int:
+    return (score - 10) // 2
+
+
+def prof_bonus(level: int) -> int:
+    return 2 + (level - 1) // 4
+
+
+def roll_stats(cls: str) -> dict:
+    """4d6 drop the lowest, six times, best scores in the class's key stats."""
+    scores = sorted((sum(sorted(die(6) for _ in range(4))[1:]) for _ in range(6)), reverse=True)
+    by_priority = dict(zip(CLASSES[cls]["priority"], scores))
+    return {s: by_priority[s] for s in STATS}
+
+
+def make_character(name: str, cls: str, stats: dict, backstory: str) -> dict:
+    info = CLASSES[cls]
+    max_hp = max(1, info["hit_die"] + mod(stats["CON"]))
+    kind, base = info["ac"]
+    return {
+        "name": name, "class": cls, "level": 1, "xp": 0,
+        "hp": max_hp, "max_hp": max_hp,
+        "ac": base + (mod(stats["DEX"]) if kind == "dex" else 0),
+        "stats": stats, "attack": dict(info["attack"]),
+        "features": list(info["features"]), "inventory": list(info["items"]),
+        "gold": 15, "backstory": backstory,
+    }
+
+
+def fmt_mod(n: int) -> str:
+    return f"{n:+d}"
+
+
+def group_items(items: List[str]) -> List[str]:
+    counts = Counter(items)
+    return [f"{name} x{n}" if n > 1 else name for name, n in counts.items()]
+
+
+def norm(s: str) -> str:
+    s = re.sub(r"[^a-z0-9 ]", "", s.lower()).strip()
+    return s[:-1] if s.endswith("s") else s
+
+
+def find_match(items: List[str], wanted: str) -> Optional[int]:
+    w = norm(wanted)
+    for i, item in enumerate(items):
+        if norm(item) == w:
+            return i
+    for i, item in enumerate(items):
+        n = norm(item)
+        if w and (w in n or n in w):
+            return i
+    return None
+
+
+# --------------------------------------------------------------------------- Ollama
+
+class OllamaError(Exception):
+    pass
+
+
+def normalize_host(host: str) -> str:
+    host = host.strip()
+    if "://" not in host:
+        host = "http://" + host
+    parts = urllib.parse.urlparse(host)
+    name = parts.hostname or "localhost"
+    if name == "0.0.0.0":
+        name = "127.0.0.1"
+    return f"{parts.scheme}://{name}:{parts.port or 11434}"
+
+
+class Ollama:
+    def __init__(self, host: str, model: str, ctx: int):
+        self.host = normalize_host(host)
+        self.model = model
+        self.ctx = ctx
+        self.send_think = True  # ask thinking models to skip thinking: faster replies
+        # Talk to Ollama directly, never through a system proxy.
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def unreachable(self) -> OllamaError:
+        return OllamaError(f"Can't reach Ollama at {self.host}. Open the Ollama app "
+                           "(or run `ollama serve` in another terminal) and try again.")
+
+    def list_models(self) -> List[str]:
+        try:
+            with self.opener.open(self.host + "/api/tags", timeout=5) as resp:
+                return [m.get("name", "") for m in json.load(resp).get("models", [])]
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise self.unreachable() from e
+
+    def has_model(self, names: List[str]) -> bool:
+        if ":" in self.model:
+            return self.model in names
+        return any(n.split(":")[0] == self.model for n in names)
+
+    def chat(self, messages: List[dict], on_text: Optional[Callable[[str], None]] = None,
+             max_tokens: int = 700) -> str:
+        body = {"model": self.model, "messages": messages, "stream": on_text is not None,
+                "options": {"num_ctx": self.ctx, "num_predict": max_tokens}}
+        if self.send_think:
+            body["think"] = False
+        request = urllib.request.Request(self.host + "/api/chat",
+                                         data=json.dumps(body).encode("utf-8"),
+                                         headers={"Content-Type": "application/json"})
+        try:
+            resp = self.opener.open(request, timeout=900)
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode("utf-8", "replace")
+            try:
+                detail = json.loads(detail).get("error", detail)
+            except ValueError:
+                pass
+            if self.send_think and e.code == 400 and "think" in detail.lower():
+                self.send_think = False  # this model has no thinking switch; ask again without it
+                return self.chat(messages, on_text, max_tokens)
+            if e.code == 404:
+                raise OllamaError(f"Ollama doesn't have a model called '{self.model}'. "
+                                  "Run ./setup.sh, or pick another with --model.") from e
+            raise OllamaError(f"Ollama error {e.code}: {detail}") from e
+        except (urllib.error.URLError, OSError) as e:
+            raise self.unreachable() from e
+
+        try:
+            with resp:
+                if on_text is None:
+                    data = json.load(resp)
+                    if "error" in data:
+                        raise OllamaError(str(data["error"]))
+                    return data.get("message", {}).get("content", "")
+                parts = []
+                for raw in resp:
+                    if not raw.strip():
+                        continue
+                    data = json.loads(raw)
+                    if "error" in data:
+                        raise OllamaError(str(data["error"]))
+                    piece = data.get("message", {}).get("content", "")
+                    if piece:
+                        parts.append(piece)
+                        on_text(piece)
+                    if data.get("done"):
+                        break
+                return "".join(parts)
+        except (OSError, ValueError) as e:
+            raise OllamaError(f"Lost the connection to Ollama mid-reply ({e}).") from e
+
+
+# --------------------------------------------------------------------------- text output
+
+TAG_NAMES = "HP|GOLD|XP|ITEM|QUEST|LOCATION|SCENE|CHECK|ATTACK|ROLL"
+TAG_RE = re.compile(r"\[\s*(" + TAG_NAMES + r")\b([^\]\n]*)\]", re.I)
+THINK_RE = re.compile(r"<think>.*?(</think>|$)", re.S)
+
+
+def strip_tags(text: str) -> str:
+    text = THINK_RE.sub("", text)
+    text = TAG_RE.sub("", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+class StreamFilter:
+    """Removes [TAGS] and <think> blocks from streamed text and collects the tags."""
+
+    def __init__(self):
+        self.buf = ""
+        self.in_think = False
+        self.tags: List[Tuple[str, str]] = []
+
+    def feed(self, text: str) -> str:
+        self.buf += text
+        out = []
+        while self.buf:
+            if self.in_think:
+                end = self.buf.find("</think>")
+                if end == -1:
+                    self.buf = self.buf[-7:]  # might hold the start of </think>
+                    break
+                self.buf = self.buf[end + 8:]
+                self.in_think = False
+                continue
+            m = re.search(r"[\[<]", self.buf)
+            if not m:
+                out.append(self.buf)
+                self.buf = ""
+                break
+            out.append(self.buf[:m.start()])
+            self.buf = self.buf[m.start():]
+            if self.buf[0] == "<":
+                if self.buf.startswith("<think>"):
+                    self.buf = self.buf[7:]
+                    self.in_think = True
+                elif "<think>".startswith(self.buf):
+                    break  # wait for more text
+                else:
+                    out.append("<")
+                    self.buf = self.buf[1:]
+                continue
+            close, newline = self.buf.find("]"), self.buf.find("\n")
+            if newline != -1 and (close == -1 or newline < close):
+                out.append("[")  # not a tag: tags never span lines
+                self.buf = self.buf[1:]
+            elif close == -1:
+                if len(self.buf) > 160:
+                    out.append("[")
+                    self.buf = self.buf[1:]
+                else:
+                    break  # wait for the rest of the tag
+            else:
+                tag = TAG_RE.fullmatch(self.buf[:close + 1])
+                if tag:
+                    self.tags.append((tag.group(1).upper(), tag.group(2).strip()))
+                    self.buf = self.buf[close + 1:]
+                else:
+                    out.append("[")
+                    self.buf = self.buf[1:]
+        return "".join(out)
+
+    def flush(self) -> str:
+        rest, self.buf = ("" if self.in_think else self.buf), ""
+        return rest
+
+
+class Printer:
+    """Word-wraps streamed text and turns **bold** / *italic* into terminal styles."""
+
+    def __init__(self, width: int, margin: str = "  "):
+        self.width, self.margin = width, margin
+        self.col = 0
+        self.word: List[str] = []
+        self.word_len = 0
+        self.space = False
+        self.started = False  # has any visible text been written?
+        self.newlines = 0     # line breaks held back until more text arrives (max 2)
+        self.stars = 0
+        self.bold = self.italic = False
+
+    def _line_start(self) -> bool:
+        return (self.col == 0 or self.newlines > 0) and not self.word
+
+    def _style(self) -> str:
+        codes = [c for c, on in ((BOLD, self.bold), (ITALIC, self.italic)) if on]
+        return "\033[0m" + ("\033[" + ";".join(codes) + "m" if codes else "")
+
+    def _stars(self, next_char: str) -> None:
+        n, self.stars = self.stars, 0
+        if n == 1 and next_char == " " and self._line_start():
+            self._add("•")  # markdown bullet
+            return
+        if n >= 2:
+            self.bold = not self.bold
+        if n % 2 == 1:
+            self.italic = not self.italic
+        if COLOR:
+            self.word.append(self._style())
+
+    def _add(self, text: str) -> None:
+        self.word.append(text)
+        self.word_len += len(text)
+
+    def _flush_word(self) -> None:
+        if not self.word:
+            return
+        if self.word_len:
+            if self.newlines:
+                sys.stdout.write("\n" * self.newlines)
+                self.col, self.newlines, self.space = 0, 0, False
+            if self.col > len(self.margin) and \
+                    self.col + self.word_len + (1 if self.space else 0) > self.width:
+                sys.stdout.write("\n")
+                self.col, self.space = 0, False
+            if self.col == 0:
+                sys.stdout.write(self.margin)
+                self.col = len(self.margin)
+            elif self.space:
+                sys.stdout.write(" ")
+                self.col += 1
+            self.started, self.space = True, False
+        sys.stdout.write("".join(self.word))
+        self.col += self.word_len
+        self.word, self.word_len = [], 0
+
+    def write(self, text: str) -> None:
+        for ch in text:
+            if ch == "*":
+                self.stars += 1
+                continue
+            if self.stars:
+                self._stars(ch)
+            if ch == "\r":
+                continue
+            if ch == "\n":
+                self._flush_word()
+                if self.started:
+                    self.newlines = min(self.newlines + 1, 2)
+                self.space = False
+            elif ch in " \t":
+                self._flush_word()
+                if self.col > 0 and not self.newlines:
+                    self.space = True
+            elif ch == "#" and self._line_start():
+                continue  # markdown heading marks
+            else:
+                self._add(ch)
+        sys.stdout.flush()
+
+    def finish(self) -> None:
+        self.stars = 0
+        self._flush_word()
+        if COLOR:
+            sys.stdout.write("\033[0m")
+        if self.started:
+            sys.stdout.write("\n")
+        sys.stdout.flush()
+
+
+# --------------------------------------------------------------------------- prompts
+
+DM_PERSONA = """You are the Dungeon Master, running a solo tabletop fantasy roleplaying game for one player.
+
+STYLE
+- Narrate in second person ("you") and present tense. 1-3 short paragraphs per turn: vivid, tight, using the senses.
+- Give NPCs distinct voices, wants and secrets. Let the world react to what the player does.
+- End every turn with the situation open, so the player knows it is their move. No numbered option lists unless asked.
+- Never decide what the player character says, thinks, feels or does.
+- Be fair: danger is real, clever ideas deserve to work, and failure should make the story more interesting, not end it.
+- Mix exploration, conversation, puzzles and combat. Plant hooks and pay them off later.
+- Stay consistent with the story so far, the character sheet and everything already said."""
+
+ENGINE_RULES = """THE GAME ENGINE
+A game engine tracks the character sheet and rolls the dice. You talk to it with tags in square brackets. The player never sees the tags; the engine applies them and shows the effect. Write a tag every time something changes. Never print the character sheet yourself.
+
+Tags that change things:
+[HP -5]  the player takes 5 damage        [HP +4]  the player heals 4
+[GOLD +20]  [GOLD -5]
+[XP +50]  after the player overcomes a challenge (25-75 minor, 100-300 major)
+[ITEM + Silver dagger]  [ITEM - Healing potion]  whenever something is gained, used up, lost or given away
+[QUEST + Find the missing miller]  a new goal        [QUEST - Find the missing miller]  goal completed
+[LOCATION Ruined Watchtower]  whenever the player arrives somewhere new
+[SCENE forest night rain]  what the place looks like, for the player's screen. Write it with every LOCATION tag and whenever the time of day or weather changes. Use only these words: tavern, room, cave, dungeon, temple, castle, ruins, town, city, ship, sea, lake, swamp, desert, mountains, forest, plains / dawn, day, dusk, night / clear, rain, snow, fog, storm
+
+Tags that ask the player to roll. When the player tries something with an uncertain outcome, put ONE of these at the very end of your turn and stop. Do not narrate the result yet:
+[CHECK DEX DC12 sneak past the guard]  ability checks and saving throws: STR, DEX, CON, INT, WIS or CHA. DC 10 easy, 13 medium, 16 hard, 19 very hard.
+[ATTACK AC13 goblin]  the player attacks something with Armor Class 13. The engine rolls to-hit and damage.
+[ROLL 2d6 what it is for]  any other roll the player makes.
+
+The engine answers with a line like: (Engine) DEX check, sneak past the guard: rolled 13 +2 = 15 vs DC 12 -> SUCCESS
+Then narrate what happens, following that result.
+
+Enemies and the world: never invent numbers. Use the dice tray from the engine state, in order, for enemy attacks, enemy damage and random events. An enemy hits if its d20 plus its attack bonus (usually +3 to +5) is at least the player's AC; then write [HP -n] with the damage. Track enemy hit points yourself (goblin 7, wolf 11, bandit 11, orc 15, ogre 59).
+
+At 0 HP the player falls unconscious. Continue the story with a rescue, capture or a desperate last chance rather than a flat game over.
+
+MESSAGES YOU RECEIVE
+The newest message starts with an [ENGINE STATE] block for you only; never repeat it. "PLAYER:" lines are what the player says or does. "(Engine)" lines are reports from the game engine.
+
+EXAMPLES
+PLAYER: I head down into the old mine.
+You: Cold air rises from the shaft. Your lantern catches rusted rails and, deeper in, a scratching sound.
+[LOCATION Old Mine] [SCENE cave]
+
+PLAYER: I kick the door open and charge the goblin.
+You: The rotten door bursts off its hinges. The goblin squeals, drops a half-eaten rat and snatches up a rusty spear.
+[ATTACK AC13 goblin]"""
+
+OPENING = ("(Engine) A new adventure begins. Introduce the setting in two or three vivid sentences, "
+           "then open the first scene with {name} already in the middle of something interesting, "
+           "with a clear hook. Write a [LOCATION ...] tag for where they are, and a [QUEST + ...] tag "
+           "once a goal appears.")
+
+SUMMARY_PROMPT = """Story summary so far:
+{summary}
+
+What happened next:
+{events}
+
+Rewrite the story summary so it includes what happened next. Keep it under 250 words, in past tense, with no headings. Keep the names of people and places, promises and debts, enemies, unsolved mysteries and the player's important choices. Drop small details."""
+
+HELP = """
+  HOW TO PLAY
+    Type what your character does or says:  I search the altar  /  "Who sent you?"
+    When the DM calls for a roll, press Enter and the engine rolls real dice.
+
+  COMMANDS
+    /sheet          character sheet            /inv        inventory
+    /quests         quest journal              /recap      the story so far
+    /attack goblin  attack right away          /roll 2d6+1 roll any dice
+    /undo           take back your last turn   /retry      have the DM rewrite its last reply
+    /save           save now (it autosaves)    /quit       save and exit
+"""
+
+
+# --------------------------------------------------------------------------- scenes
+
+# Words that tell the screen what a place looks like. Earlier entries win ties,
+# so "Ruined Watchtower" is ruins, not a castle.
+SCENE_TERRAINS = [
+    ("tavern", "tavern inn alehouse taproom pub saloon"),
+    ("ship", "ship deck galleon boat vessel raft sloop frigate"),
+    ("dungeon", "dungeon crypt tomb catacomb catacombs vault sewer sewers cellar prison cell jail "
+                "labyrinth undercroft barrow ossuary"),
+    ("cave", "cave cavern caverns grotto tunnel tunnels mine mines burrow lair den"),
+    ("temple", "temple shrine chapel church cathedral monastery abbey sanctum sanctuary altar"),
+    ("ruins", "ruin ruins ruined rubble remains"),
+    ("castle", "castle keep fortress citadel tower palace fort stronghold bastion"),
+    ("room", "house home cottage room chamber shop study library manor mansion hall cabin hut "
+             "attic office bedroom kitchen guildhall"),
+    ("city", "city capital metropolis"),
+    ("town", "town village hamlet market square street streets alley plaza settlement gate "
+             "gatehouse"),
+    ("sea", "sea ocean coast shore beach bay harbor harbour port dock docks pier lighthouse "
+            "island cove"),
+    ("lake", "lake river stream bridge ford pond waterfall riverbank"),
+    ("swamp", "swamp marsh bog fen mire bayou wetland wetlands"),
+    ("desert", "desert dune dunes sands wasteland badlands oasis"),
+    ("mountains", "mountain mountains peak peaks pass cliff cliffs crag ridge highland highlands "
+                  "summit glacier"),
+    ("forest", "forest wood woods woodland grove thicket glade jungle copse"),
+    ("plains", "plain plains field fields meadow road path farm farmstead hill hills valley "
+               "crossroads camp campsite moor heath steppe countryside mill windmill orchard"),
+]
+TERRAIN_WORD = {w: t for t, words in SCENE_TERRAINS for w in words.split()}
+NAME_ENDINGS = [("wood", "forest"), ("woods", "forest"), ("mere", "lake"), ("water", "lake"),
+                ("fen", "swamp"), ("marsh", "swamp"), ("moor", "plains"), ("vale", "plains"),
+                ("dale", "plains"), ("field", "plains"), ("fell", "mountains"), ("peak", "mountains"),
+                ("crag", "mountains"), ("hold", "castle"), ("keep", "castle"), ("haven", "sea"),
+                ("port", "sea"), ("brook", "town"), ("ton", "town"), ("ham", "town"),
+                ("bury", "town"), ("wick", "town")]
+TERRAIN_ORDER = [t for t, _ in SCENE_TERRAINS]
+INSIDE = {"tavern", "room", "dungeon", "cave"}
+# Too common as ordinary words to trust in narration (fine in place names).
+VAGUE_WORDS = {"pass", "square", "home", "path", "port", "hall", "den", "fort", "deck",
+               "remains", "cell", "vessel", "study", "camp"}
+
+TIME_WORDS = [
+    ("night", r"night|midnight|moonlight|moonlit|moon|starlight|starlit|stars"),
+    ("dawn", r"dawn|sunrise|daybreak|first light"),
+    ("dusk", r"dusk|sunset|twilight|evening|gloaming|nightfall"),
+    ("day", r"morning|noon|midday|afternoon|sunlight|sunlit|sunshine|daylight"),
+]
+WEATHER_WORDS = [
+    ("storm", r"storm|stormy|thunder|lightning|tempest|gale"),
+    ("snow", r"snow|snowy|snowfall|blizzard|sleet"),
+    ("rain", r"rain|raining|rainy|drizzle|downpour|rainwater"),
+    ("fog", r"fog|foggy|mist|misty|haze"),
+    ("clear", r"cloudless|clear sky|clear skies|the rain stops|the rain eases"),
+]
+MOOD_WORDS = {
+    "danger": r"attacks?|blood|bloody|screams?|ambush|monster|fangs|claws|blade|charges|snarls?|"
+              r"growls?|kill|dies|corpse|flames|arrows?|enemy|enemies|beast|lunges?",
+    "mystery": r"whispers?|strange|eerie|shadows?|ancient|runes?|glow|glows|glowing|silence|"
+               r"hollow|ghost|ghostly|forgotten|secret|hidden|symbols?|chill",
+    "wonder": r"gleam|gleaming|shimmer|shimmering|magnificent|golden|wonder|beautiful|radiant|"
+              r"sparkle|sparkling|majestic|breathtaking",
+}
+SCENE_TIMES = {"dawn", "day", "dusk", "night"}
+SCENE_WEATHER = {"clear", "rain", "snow", "fog", "storm"}
+SCENE_MOODS = {"calm", "tense", "danger", "mystery", "wonder"}
+
+
+def count_words(pattern: str, text: str) -> int:
+    return len(re.findall(r"\b(?:" + pattern + r")\b", text, re.I))
+
+
+def best_of(table: List[Tuple[str, str]], text: str) -> Optional[str]:
+    """The entry whose words appear most often in the text (earlier entries win ties)."""
+    scores = [(count_words(words, text), -i, name) for i, (name, words) in enumerate(table)]
+    top = max(scores)
+    return top[2] if top[0] > 0 else None
+
+
+def terrain_of(text: str, trust_vague: bool) -> Optional[str]:
+    counts: dict = {}
+    for word in re.findall(r"[a-z]+", text.lower()):
+        if word.endswith("s") and word not in TERRAIN_WORD:
+            word = word[:-1]
+        t = TERRAIN_WORD.get(word)
+        if t and (trust_vague or word not in VAGUE_WORDS):
+            counts[t] = counts.get(t, 0) + 1
+    if not counts and trust_vague:  # fantasy names: Thornwood, Glasswater, Ravenhold, Ashton
+        for word in re.findall(r"[a-z]+", text.lower()):
+            for end, t in NAME_ENDINGS:
+                if word.endswith(end) and len(word) > len(end) + 2:
+                    counts[t] = counts.get(t, 0) + 1
+                    break
+    if not counts:
+        return None
+    return max(counts, key=lambda t: (counts[t], -TERRAIN_ORDER.index(t)))
+
+
+def starting_scene(setting: str) -> dict:
+    terrain = terrain_of(setting, True) or "plains"
+    weather = best_of(WEATHER_WORDS, setting) or "clear"
+    return {"terrain": terrain, "time": "dusk", "weather": weather, "mood": "calm",
+            "inside": terrain in INSIDE}
+
+
+# --------------------------------------------------------------------------- screens
+
+class TerminalUI:
+    """Shows the game in the terminal. The browser screen (web.py) has the same methods."""
+
+    STYLE = {"hp-": (RED, BOLD), "down": (RED, BOLD), "hp+": (GREEN, BOLD), "gold": (YELLOW,),
+             "xp": (MAGENTA,), "level": (MAGENTA, BOLD), "item+": (GREEN,), "item-": (DIM,),
+             "quest+": (BLUE, BOLD), "quest-": (BLUE, BOLD), "place": (CYAN, BOLD)}
+
+    def __init__(self):
+        self.out: Optional[Printer] = None
+        self.waiting = False
+        self.gap = False
+
+    def begin_reply(self) -> None:
+        print()
+        self.out = Printer(term_width())
+        self.waiting = COLOR
+        if COLOR:
+            sys.stdout.write(paint("  ...", DIM))
+            sys.stdout.flush()
+
+    def reply_text(self, text: str) -> None:
+        if not text:
+            return
+        if self.waiting:
+            sys.stdout.write("\r\033[K")
+            self.waiting = False
+        if self.out:
+            self.out.write(text)
+
+    def end_reply(self) -> None:
+        if self.waiting:
+            sys.stdout.write("\r\033[K")
+            self.waiting = False
+        if self.out:
+            self.out.finish()
+            self.out = None
+        self.gap = True
+
+    abort_reply = end_reply
+
+    def effect(self, kind: str, text: str) -> None:
+        if self.gap:
+            print()
+            self.gap = False
+        print(paint("  " + (">> " if kind == "place" else "") + text, *self.STYLE.get(kind, ())))
+
+    def roll(self, r: dict) -> None:
+        good = r.get("outcome") in ("hit", "crit")
+        print(paint(f"  {r['label']}", YELLOW, BOLD)
+              + paint(f"  {r['summary']}", *((GREEN, BOLD) if good else (YELLOW,))))
+
+    def info(self, text: str) -> None:
+        print(paint(f"  {text}", DIM))
+
+    def error(self, text: str) -> None:
+        print(paint(f"  {text}", RED))
+
+    def scene(self, scene: dict) -> None:
+        pass  # the terminal leaves the scenery to your imagination
+
+
+# --------------------------------------------------------------------------- the game
+
+class Session:
+    def __init__(self, game: dict, client: Ollama, path: Path, ui=None):
+        self.g = game
+        self.client = client
+        self.path = path
+        self.ui = ui or TerminalUI()
+        # (game before the turn, what was sent, game just before asking the DM)
+        self.undo: List[Tuple[dict, str, dict]] = []
+        self._scene_tag: Optional[str] = None
+        for key, default in (("pending", []), ("log", []), ("trail", []), ("places", {}),
+                             ("quests", []), ("summary", ""), ("turn", 0)):
+            self.g.setdefault(key, default)
+        self.g.setdefault("scene", starting_scene(self.g.get("setting", "")))
+
+    # ---- persistence
+
+    def save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.g["saved"] = datetime.now().isoformat(timespec="seconds")
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.g, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, self.path)
+
+    # ---- views
+
+    @property
+    def ch(self) -> dict:
+        return self.g["character"]
+
+    def next_level_xp(self) -> Optional[int]:
+        lvl = self.ch["level"]
+        return XP_TABLE[lvl] if lvl < len(XP_TABLE) else None
+
+    def attack_bonus(self) -> int:
+        return mod(self.ch["stats"][self.ch["attack"]["stat"]]) + prof_bonus(self.ch["level"])
+
+    def status_line(self) -> str:
+        c = self.ch
+        nxt = self.next_level_xp()
+        hp_color = RED if c["hp"] <= c["max_hp"] // 3 else GREEN
+        parts = [
+            paint(f"HP {c['hp']}/{c['max_hp']}", hp_color, BOLD),
+            f"AC {c['ac']}",
+            paint(f"{c['gold']} gp", YELLOW),
+            f"Lv {c['level']}" + (f" ({c['xp']}/{nxt} XP)" if nxt else ""),
+        ]
+        if self.g.get("location"):
+            parts.append(paint(self.g["location"], CYAN))
+        return "  " + paint(" | ", DIM).join(parts)
+
+    def sheet(self) -> str:
+        c = self.ch
+        stats = "   ".join(f"{s} {c['stats'][s]} ({fmt_mod(mod(c['stats'][s]))})" for s in STATS)
+        atk = c["attack"]
+        lines = [
+            "",
+            paint(f"  {c['name']}, level {c['level']} {c['class']}", BOLD),
+            f"  HP {c['hp']}/{c['max_hp']}   AC {c['ac']}   XP {c['xp']}   Gold {c['gold']}",
+            f"  {stats}",
+            f"  Attack: {atk['name']} {fmt_mod(self.attack_bonus())} to hit, "
+            f"{atk['damage']}{fmt_mod(mod(c['stats'][atk['stat']]))} damage",
+        ]
+        lines += [f"  {f}" for f in c["features"]]
+        if c.get("backstory"):
+            lines.append(paint(f"  Backstory: {c['backstory']}", DIM))
+        return "\n".join(lines)
+
+    def show_last(self) -> None:
+        for msg in reversed(self.g["history"]):
+            if msg["role"] == "assistant":
+                print()
+                out = Printer(term_width())
+                out.write(strip_tags(msg["content"]))
+                out.finish()
+                return
+
+    # ---- what the model sees
+
+    def system_prompt(self) -> str:
+        c = self.ch
+        stats = ", ".join(f"{s} {c['stats'][s]} ({fmt_mod(mod(c['stats'][s]))})" for s in STATS)
+        lines = [
+            DM_PERSONA, "", ENGINE_RULES, "", "THE CAMPAIGN",
+            f"Setting: {self.g['setting']}",
+            f"Player character: {c['name']}, a {c['class']}.",
+            f"Stats: {stats}",
+            f"Main attack: {c['attack']['name']} ({c['attack']['damage']} damage)",
+        ]
+        lines += [f"Ability: {f}" for f in c["features"]]
+        if c.get("backstory"):
+            lines.append(f"Backstory: {c['backstory']}")
+        lines += ["", "STORY SO FAR", self.g.get("summary") or "The adventure has just begun."]
+        return "\n".join(lines)
+
+    def state_block(self) -> str:
+        c = self.ch
+        nxt = self.next_level_xp()
+        return "\n".join([
+            "[ENGINE STATE - for the DM only]",
+            f"{c['name']}: level {c['level']} {c['class']}, HP {c['hp']}/{c['max_hp']}, AC {c['ac']}, "
+            f"attack {fmt_mod(self.attack_bonus())} to hit, XP {c['xp']}"
+            + (f"/{nxt}" if nxt else "") + f", gold {c['gold']}",
+            f"Location: {self.g.get('location') or 'not set yet'}",
+            f"Inventory: {', '.join(group_items(c['inventory'])) or 'nothing'}",
+            f"Quests: {'; '.join(self.g['quests']) or 'none yet'}",
+            f"Dice tray: {dice_tray()}",
+            "[END ENGINE STATE]",
+        ])
+
+    def summarize_if_needed(self) -> None:
+        """Fold old turns into the story summary so the model's memory never overflows."""
+        history = self.g["history"]
+        budget = int(self.client.ctx * 2.2)  # characters, about half the context window
+        total = sum(len(m["content"]) for m in history)
+        if total <= budget or len(history) <= 8:
+            return
+        cut, removed = 0, 0
+        while cut < len(history) - 6 and removed < total // 2:
+            removed += len(history[cut]["content"])
+            cut += 1
+        while cut < len(history) - 6 and history[cut]["role"] != "user":
+            cut += 1
+
+        def told(m: dict) -> str:
+            text = strip_tags(m["content"])
+            if text.startswith("(Engine) A new adventure begins"):
+                text = "(The adventure begins.)"
+            return ("PLAYER" if m["role"] == "user" else "DM") + ": " + text
+
+        events = "\n\n".join(told(m) for m in history[:cut])
+        self.ui.info("(The DM jots down notes about the story so far...)")
+        try:
+            summary = self.client.chat([
+                {"role": "system", "content": "You keep precise campaign notes for a tabletop RPG."},
+                {"role": "user", "content": SUMMARY_PROMPT.format(
+                    summary=self.g.get("summary") or "(nothing yet)", events=events)},
+            ], max_tokens=500)
+        except OllamaError:
+            return  # try again next turn
+        summary = strip_tags(summary)
+        if summary:
+            self.g["summary"] = summary
+            del history[:cut]
+
+    # ---- a turn
+
+    def log(self, entry: dict) -> None:
+        """The story as the player saw it, for screens that show the whole adventure."""
+        self.g["log"] = (self.g["log"] + [entry])[-400:]
+
+    def dm_turn(self, content: str, before: Optional[dict] = None) -> bool:
+        """Send a message to the DM, stream the reply, apply its tags. False if it failed.
+
+        `before` is the game as it was when the player started this turn; /undo goes back to it."""
+        start = copy.deepcopy(self.g)
+        before = before if before is not None else start
+        notes = self.g.pop("notes", [])
+        sent = "\n".join(notes + [content])
+        for line in content.splitlines():
+            if line.startswith("PLAYER: "):
+                self.log({"k": "you", "s": line[len("PLAYER: "):]})
+        self.g["history"].append({"role": "user", "content": sent})
+        self.summarize_if_needed()
+        messages = ([{"role": "system", "content": self.system_prompt()}]
+                    + self.g["history"][:-1]
+                    + [{"role": "user", "content": self.state_block() + "\n\n" + sent}])
+
+        filt = StreamFilter()
+        self.ui.begin_reply()
+        try:
+            reply = self.client.chat(messages, lambda piece: self.ui.reply_text(filt.feed(piece)))
+            self.ui.reply_text(filt.flush())
+            self.ui.end_reply()
+        except (KeyboardInterrupt, OllamaError) as e:
+            self.ui.abort_reply()
+            self.g = before
+            if isinstance(e, OllamaError):
+                self.ui.error(str(e))
+            else:
+                self.ui.info("(Stopped. Nothing happened; your turn again.)")
+            return False
+
+        reply = THINK_RE.sub("", reply).strip()
+        if not strip_tags(reply) and not filt.tags:
+            self.g = before
+            self.ui.info("(The DM had nothing to say. Try again or rephrase.)")
+            return False
+        self.g["history"].append({"role": "assistant", "content": reply})
+        self.log({"k": "dm", "s": strip_tags(reply)})
+        self.undo = (self.undo + [(before, content, start)])[-20:]
+        self.g["pending"] = []
+        hp_before, place_before = self.ch["hp"], self.g.get("location")
+        self.apply_tags(filt.tags)
+        self.update_scene(strip_tags(reply), moved=self.g.get("location") != place_before,
+                          hurt=self.ch["hp"] < hp_before)
+        self.g["turn"] = self.g.get("turn", 0) + 1
+        self.save()
+        return True
+
+    # ---- the scenery
+
+    def update_scene(self, text: str, moved: bool, hurt: bool) -> None:
+        old = self.g["scene"]
+        scene = dict(old)
+        if moved:
+            place = self.g.get("location", "")
+            found = terrain_of(place, True) or terrain_of(text, False)
+            if not found and old["terrain"] in INSIDE:
+                # Left a building for somewhere unnamed: assume the outdoors of this world.
+                outdoors = terrain_of(self.g.get("setting", ""), True)
+                found = outdoors if outdoors and outdoors not in INSIDE else "plains"
+            scene["terrain"] = found or old["terrain"]
+        scene["time"] = best_of(TIME_WORDS, text) or old["time"]
+        scene["weather"] = best_of(WEATHER_WORDS, text) or old["weather"]
+
+        danger = count_words(MOOD_WORDS["danger"], text)
+        attack_coming = any(p["type"] == "attack" for p in self.g["pending"])
+        if hurt or attack_coming or danger >= 3:
+            scene["mood"] = "danger"
+        elif count_words(MOOD_WORDS["mystery"], text) >= 2:
+            scene["mood"] = "mystery"
+        elif count_words(MOOD_WORDS["wonder"], text) >= 2:
+            scene["mood"] = "wonder"
+        elif danger or self.g["pending"]:
+            scene["mood"] = "tense"
+        else:
+            scene["mood"] = "calm"
+
+        if self._scene_tag:  # the DM said exactly what it looks like
+            for word in re.findall(r"[a-z]+", self._scene_tag.lower()):
+                if word in TERRAIN_WORD:
+                    scene["terrain"] = TERRAIN_WORD[word]
+                elif word in SCENE_TIMES:
+                    scene["time"] = word
+                elif word in SCENE_WEATHER:
+                    scene["weather"] = word
+                elif word in SCENE_MOODS:
+                    scene["mood"] = word
+        scene["inside"] = scene["terrain"] in INSIDE
+        self.g["scene"] = scene
+
+        place = self.g.get("location")
+        if place:
+            if moved or not self.g["trail"]:
+                self.g["trail"] = (self.g["trail"] + [place])[-200:]
+            self.g["places"][place] = scene["terrain"]
+        self.ui.scene(scene)
+
+    # ---- applying the DM's tags
+
+    def note(self, text: str) -> None:
+        self.g.setdefault("notes", []).append("(Engine) " + text)
+
+    def fx(self, kind: str, text: str) -> None:
+        self.log({"k": "fx", "kind": kind, "s": text})
+        self.ui.effect(kind, text)
+
+    def apply_tags(self, tags: List[Tuple[str, str]]) -> None:
+        self._scene_tag = None
+        for name, arg in tags:
+            arg = arg.lstrip(":= ").strip()
+            try:
+                getattr(self, "tag_" + name.lower())(arg)
+            except (ValueError, KeyError, IndexError):
+                continue  # a garbled tag is ignored rather than crashing the game
+
+    def _delta(self, arg: str) -> Optional[int]:
+        m = re.match(r"([+-])\s*(\d+)", arg)
+        if not m:
+            return None
+        return int(m.group(2)) * (-1 if m.group(1) == "-" else 1)
+
+    def tag_hp(self, arg: str) -> None:
+        c = self.ch
+        delta = c["max_hp"] - c["hp"] if arg.lower() in ("full", "max") else self._delta(arg)
+        if delta is None or delta == 0:
+            return
+        before = c["hp"]
+        c["hp"] = max(0, min(c["max_hp"], c["hp"] + delta))
+        if delta < 0:
+            self.fx("hp-", f"-{-delta} HP  ({c['hp']}/{c['max_hp']})")
+            if c["hp"] == 0 and before > 0:
+                self.fx("down", "You collapse, unconscious!")
+                self.note(f"{c['name']} is at 0 HP and unconscious.")
+        elif c["hp"] > before:
+            self.fx("hp+", f"+{c['hp'] - before} HP  ({c['hp']}/{c['max_hp']})")
+
+    def tag_gold(self, arg: str) -> None:
+        delta = self._delta(arg)
+        if not delta:
+            return
+        self.ch["gold"] = max(0, self.ch["gold"] + delta)
+        self.fx("gold", f"{delta:+d} gold  ({self.ch['gold']} gp)")
+
+    def tag_xp(self, arg: str) -> None:
+        c = self.ch
+        delta = self._delta(arg)
+        if not delta:
+            return
+        c["xp"] = max(0, c["xp"] + delta)
+        self.fx("xp", f"{delta:+d} XP")
+        while c["level"] < len(XP_TABLE) and c["xp"] >= XP_TABLE[c["level"]]:
+            c["level"] += 1
+            gain = max(1, CLASSES[c["class"]]["hit_die"] // 2 + 1 + mod(c["stats"]["CON"]))
+            c["max_hp"] += gain
+            c["hp"] = c["max_hp"]
+            self.fx("level", f"LEVEL UP! {c['name']} is now level {c['level']}. "
+                             f"Max HP +{gain} ({c['max_hp']}), fully healed.")
+            self.note(f"{c['name']} reached level {c['level']} (max HP {c['max_hp']}). "
+                      "Mention it briefly in the story.")
+
+    def tag_item(self, arg: str) -> None:
+        m = re.match(r"([+-])\s*(.+)", arg)
+        if not m:
+            return
+        sign, item = m.group(1), m.group(2).strip(" .")
+        inv = self.ch["inventory"]
+        if sign == "+":
+            qty = re.match(r"(\d+)\s*x?\s+(.+)", item)
+            n, item = (min(int(qty.group(1)), 20), qty.group(2)) if qty else (1, item)
+            same = [it for it in inv if norm(it) == norm(item)]
+            item = same[0] if same else item  # "Torches" joins the existing "Torch" stack
+            inv.extend([item] * n)
+            self.fx("item+", f"+ {item}" + (f" x{n}" if n > 1 else ""))
+        else:
+            i = find_match(inv, item)
+            if i is not None:
+                self.fx("item-", f"- {inv.pop(i)}")
+
+    def tag_quest(self, arg: str) -> None:
+        m = re.match(r"(\+|-|done\b|completed?\b)\s*:?\s*(.+)", arg, re.I)
+        if not m:
+            return
+        quests, text = self.g["quests"], m.group(2).strip(" .")
+        if m.group(1) == "+":
+            if find_match(quests, text) is None:
+                quests.append(text)
+                self.fx("quest+", f"New quest: {text}")
+        else:
+            i = find_match(quests, text)
+            self.fx("quest-", f"Quest complete: {quests.pop(i) if i is not None else text}")
+
+    def tag_location(self, arg: str) -> None:
+        place = arg.strip(" .")
+        if place and place != self.g.get("location"):
+            self.g["location"] = place
+            self.fx("place", place)
+
+    def tag_scene(self, arg: str) -> None:
+        self._scene_tag = (self._scene_tag or "") + " " + arg
+
+    def tag_check(self, arg: str) -> None:
+        dc = None
+        m = re.search(r"\bDC\s*:?\s*(\d+)", arg, re.I)
+        if m:
+            dc = int(m.group(1))
+            arg = (arg[:m.start()] + " " + arg[m.end():]).strip()
+        words = arg.split()
+        stat = None
+        if words:
+            first = re.sub(r"[^a-z]", "", words[0].lower())
+            if first[:3].upper() in STATS and STAT_NAMES[first[:3].upper()].lower().startswith(first):
+                stat = first[:3].upper()
+                words = words[1:]
+        if stat is None:
+            for w in words:
+                key = re.sub(r"[^a-z]", "", w.lower())
+                if key in SKILLS:
+                    stat = SKILLS[key]
+                    break
+        stat = stat or self.ch["attack"]["stat"]
+        reason = " ".join(words).strip(" ,:;-()")
+        self.g["pending"].append({"type": "check", "stat": stat, "dc": dc, "reason": reason})
+
+    def tag_attack(self, arg: str) -> None:
+        ac = None
+        m = re.search(r"\bAC\s*:?\s*(\d+)", arg, re.I)
+        if m:
+            ac = int(m.group(1))
+            arg = (arg[:m.start()] + " " + arg[m.end():]).strip()
+        self.g["pending"].append({"type": "attack", "ac": ac, "target": arg.strip(" ,:;-()")})
+
+    def tag_roll(self, arg: str) -> None:
+        m = re.search(r"\d*\s*d\s*\d+(?:\s*[+-]\s*\d+)?", arg, re.I)
+        if not m:
+            return
+        reason = (arg[:m.start()] + " " + arg[m.end():]).strip(" ,:;-()")
+        self.g["pending"].append({"type": "roll", "dice": m.group(0).replace(" ", ""),
+                                  "reason": reason})
+
+    # ---- the player's rolls
+
+    def pending_labels(self) -> List[str]:
+        labels = []
+        for p in self.g["pending"]:
+            if p["type"] == "check":
+                labels.append(f"{STAT_NAMES[p['stat']]} check" + (f" ({p['reason']})" if p["reason"] else ""))
+            elif p["type"] == "attack":
+                labels.append("Attack" + (f" on {p['target']}" if p["target"] else ""))
+            else:
+                labels.append(f"Roll {p['dice']}" + (f" ({p['reason']})" if p["reason"] else ""))
+        return labels
+
+    def pending_text(self) -> str:
+        return ", then ".join(self.pending_labels())
+
+    def rolled(self, r: dict) -> None:
+        self.log({"k": "roll", "label": r["label"], "s": r["summary"], "outcome": r.get("outcome")})
+        self.ui.roll(r)
+
+    def resolve_pending(self) -> List[str]:
+        """Roll everything the DM asked for. Shows the results, returns lines for the DM."""
+        c, lines = self.ch, []
+        for p in self.g["pending"]:
+            if p["type"] == "check":
+                m, r = mod(c["stats"][p["stat"]]), die(20)
+                total = r + m
+                label = f"{p['stat']} check" + (f", {p['reason']}" if p["reason"] else "")
+                summary = f"d20: {r} {fmt_mod(m)} = {total}"
+                line = f"(Engine) {label}: rolled {r} {fmt_mod(m)} = {total}"
+                outcome = None
+                if p["dc"] is not None:
+                    outcome = "success" if total >= p["dc"] else "failure"
+                    summary += "  -> success!" if outcome == "success" else "  -> failure."
+                    line += f" vs DC {p['dc']} -> {outcome.upper()}"
+                if r in (1, 20):
+                    summary += f"  (natural {r}!)"
+                    line += f" (natural {r}!)"
+                self.rolled({"kind": "check", "label": f"{STAT_NAMES[p['stat']]} check",
+                             "reason": p["reason"], "die": 20, "natural": r, "bonus": m,
+                             "total": total, "outcome": outcome, "summary": summary})
+            elif p["type"] == "attack":
+                result, line = self.roll_attack(p["target"], p["ac"])
+                self.rolled(result)
+            else:
+                try:
+                    total, detail = roll_dice(p["dice"])
+                except ValueError:
+                    continue
+                sides = int(re.search(r"d(\d+)", p["dice"]).group(1))
+                self.rolled({"kind": "dice", "label": p["dice"], "reason": p["reason"],
+                             "die": sides, "natural": None, "bonus": 0, "total": total,
+                             "outcome": None, "summary": f"{detail} = {total}"})
+                line = (f"(Engine) Roll {p['dice']}" + (f" for {p['reason']}" if p["reason"] else "")
+                        + f": {detail} = {total}")
+            lines.append(line)
+        self.g["pending"] = []
+        return lines
+
+    def roll_attack(self, target: str, ac: Optional[int]) -> Tuple[dict, str]:
+        c = self.ch
+        atk = c["attack"]
+        bonus, r = self.attack_bonus(), die(20)
+        to_hit = r + bonus
+        crit = r == 20
+        hit = None if ac is None else (crit or (r != 1 and to_hit >= ac))
+        dm = re.match(r"(\d*)d(\d+)", atk["damage"])
+        count, sides = int(dm.group(1) or 1), int(dm.group(2))
+        dmg = max(1, sum(die(sides) for _ in range(count * (2 if crit else 1)))
+                  + mod(c["stats"][atk["stat"]]))
+        who = target or "the target"
+        summary = f"d20: {r} {fmt_mod(bonus)} = {to_hit}"
+        line = f"(Engine) Attack on {who} with {atk['name']}: rolled {r} {fmt_mod(bonus)} = {to_hit}"
+        if hit is None:
+            outcome = None
+            summary += f"  ({dmg} damage if it hits)"
+            line += (f"; {dmg} damage if it hits. Decide whether {to_hit} beats {who}'s AC"
+                     + (" (natural 20: critical hit!)" if crit else "") + ".")
+        elif hit:
+            outcome = "crit" if crit else "hit"
+            summary += f"  -> {'CRITICAL HIT' if crit else 'hit'}! {dmg} damage"
+            line += f" vs AC {ac} -> {'CRITICAL HIT' if crit else 'HIT'} for {dmg} damage"
+        else:
+            outcome = "miss"
+            summary += "  -> miss."
+            line += f" vs AC {ac} -> MISS"
+        result = {"kind": "attack", "label": f"{atk['name']} vs {who}", "reason": "",
+                  "die": 20, "natural": r, "bonus": bonus, "total": to_hit, "outcome": outcome,
+                  "damage": dmg, "summary": summary}
+        return result, line
+
+    # ---- commands (terminal)
+
+    def command(self, line: str) -> bool:
+        """Handle a /command. Returns False when the player wants to quit."""
+        cmd, _, arg = line.partition(" ")
+        cmd, arg = cmd.lower(), arg.strip()
+        if cmd in ("/help", "/h", "/?"):
+            print(HELP)
+        elif cmd in ("/sheet", "/s", "/stats", "/char"):
+            print(self.sheet())
+        elif cmd in ("/inv", "/i", "/inventory"):
+            items = group_items(self.ch["inventory"])
+            print("\n  " + ("\n  ".join(items) if items else "Your pack is empty.")
+                  + paint(f"\n  {self.ch['gold']} gold", YELLOW))
+        elif cmd in ("/quests", "/journal", "/j"):
+            qs = self.g["quests"]
+            print("\n  " + ("\n  ".join("- " + q for q in qs) if qs else "No quests yet."))
+        elif cmd in ("/recap", "/story"):
+            print()
+            out = Printer(term_width())
+            out.write(self.g.get("summary") or "The story so far is still fresh in the DM's mind. "
+                                               "A summary appears here as the adventure grows.")
+            out.finish()
+        elif cmd == "/roll":
+            try:
+                total, detail = roll_dice(arg or "1d20")
+            except ValueError as e:
+                print(paint(f"  {e}", RED))
+                return True
+            print(paint(f"  {arg or '1d20'}: {detail} = {total}", YELLOW, BOLD))
+            self.note(f"The player rolled {arg or '1d20'}: {detail} = {total}.")
+        elif cmd == "/attack":
+            self.attack(arg)
+        elif cmd == "/undo":
+            if not self.undo_turn():
+                print(paint("  Nothing to undo.", DIM))
+                return True
+            print(paint("  Rewound one turn.", DIM))
+            self.show_last()
+        elif cmd == "/retry":
+            if not self.undo:
+                print(paint("  Nothing to retry yet.", DIM))
+                return True
+            print(paint("  The DM tries that again...", DIM))
+            self.retry()
+        elif cmd == "/save":
+            self.save()
+            print(paint(f"  Saved to {self.path}", DIM))
+        elif cmd in ("/quit", "/exit", "/q"):
+            return False
+        else:
+            print(paint("  Unknown command. Type /help for the list.", DIM))
+        return True
+
+    # ---- actions shared by every screen
+
+    def begin(self) -> bool:
+        return self.dm_turn(OPENING.format(name=self.ch["name"]))
+
+    def act(self, text: str) -> bool:
+        return self.dm_turn("PLAYER: " + text)
+
+    def roll_now(self) -> bool:
+        before = copy.deepcopy(self.g)
+        results = self.resolve_pending()
+        return bool(results) and self.dm_turn("\n".join(results), before)
+
+    def attack(self, target: str) -> bool:
+        before = copy.deepcopy(self.g)
+        result, line = self.roll_attack(target, None)
+        self.rolled(result)
+        return self.dm_turn(f"PLAYER: I attack {target or 'my target'}.\n{line}", before)
+
+    def undo_turn(self) -> bool:
+        if not self.undo:
+            return False
+        self.g = self.undo.pop()[0]
+        self.save()
+        return True
+
+    def retry(self) -> bool:
+        if not self.undo:
+            return False
+        before, content, start = self.undo.pop()
+        self.g = start  # same dice, same moment: only the DM's words change
+        return self.dm_turn(content, before)
+
+    # ---- main loop (terminal)
+
+    def play(self) -> None:
+        if self.g["history"]:
+            print(paint(f"\n  Welcome back, {self.ch['name']}. Where we left off:", DIM))
+            self.show_last()
+        while True:
+            if not self.g["history"]:
+                if not self.begin():
+                    if ask(paint("  Press Enter to try again, or type q to quit. ", DIM)).lower() == "q":
+                        break
+                    continue
+            print()
+            print(self.status_line())
+            if self.g["pending"]:
+                print(paint(f"  Roll needed: {self.pending_text()}. Press Enter to roll.", YELLOW, BOLD))
+            try:
+                line = input(prompt_text()).strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                break
+            if self.g["pending"] and line.lower() in ("", "r", "roll"):
+                self.roll_now()
+                continue
+            if not line:
+                continue
+            if line.startswith("/"):
+                if not self.command(line):
+                    break
+                continue
+            self.act(line)
+        self.save()
+        print(paint(f"  Game saved. Farewell, {self.ch['name']}.", DIM))
+
+
+# --------------------------------------------------------------------------- setup screens
+
+def banner(client: Ollama) -> None:
+    print()
+    print(paint("  ⚔  LOCAL DUNGEON MASTER  ⚔", BOLD, MAGENTA))
+    print(paint(f"  model: {client.model}, running on this computer", DIM))
+    print(paint("  tip: python3 dm.py --web plays it in your browser, with scenery and dice", DIM))
+
+
+def slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "hero"
+
+
+def new_game(save_dir: Path) -> Tuple[dict, Path]:
+    print(paint("\n  A new adventure.", BOLD))
+    name = ask("\n  Your character's name? > ", "Wren")
+
+    names = list(CLASSES)
+    print()
+    for i, cls in enumerate(names, 1):
+        print(f"  {i}) {paint(cls, BOLD)}: {CLASSES[cls]['blurb']}")
+    pick = ask("  Choose a class [1] > ", "1").lower()
+    by_name = [n for n in names if n.lower().startswith(pick)]
+    cls = (names[int(pick) - 1] if pick.isdigit() and 1 <= int(pick) <= len(names)
+           else by_name[0] if by_name else names[0])
+
+    while True:
+        stats = roll_stats(cls)
+        print(paint("\n  Rolling 4d6 (drop the lowest) for each stat...", DIM))
+        print("  " + "   ".join(f"{s} {paint(str(stats[s]), BOLD)} ({fmt_mod(mod(stats[s]))})"
+                                for s in STATS))
+        if ask("  Keep these? [Y/n] > ", "y").lower().startswith("y"):
+            break
+
+    print()
+    for i, (label, _) in enumerate(SETTINGS, 1):
+        print(f"  {i}) {label}")
+    print(f"  {len(SETTINGS) + 1}) Describe your own")
+    pick = ask("  Choose a world [1] > ", "1")
+    if pick.isdigit() and 1 <= int(pick) <= len(SETTINGS):
+        setting = SETTINGS[int(pick) - 1][1]
+    elif pick.isdigit() and int(pick) == len(SETTINGS) + 1:
+        setting = ask("  Describe the world > ", SETTINGS[0][1])
+    else:
+        setting = pick if not pick.isdigit() else SETTINGS[0][1]
+
+    backstory = ask("\n  Anything about your character's past? (Enter to skip) > ")
+
+    character = make_character(name, cls, stats, backstory)
+    now = datetime.now()
+    game = {
+        "version": 1, "created": now.isoformat(timespec="seconds"),
+        "setting": setting, "character": character, "location": "",
+        "quests": [], "summary": "", "history": [], "pending": [], "turn": 0,
+    }
+    path = save_dir / f"{slug(name)}-{now:%Y%m%d-%H%M%S}.json"
+    print(paint(f"\n  {name} the {cls} sets out. Type /help any time for commands.", DIM))
+    return game, path
+
+
+def choose_game(save_dir: Path, force_new: bool) -> Tuple[dict, Path]:
+    saves = sorted(save_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True) \
+        if save_dir.exists() else []
+    if not saves or force_new:
+        return new_game(save_dir)
+    print(paint("\n  Saved adventures:", BOLD))
+    loaded = []
+    for p in saves[:9]:
+        try:
+            g = json.loads(p.read_text(encoding="utf-8"))
+            c = g["character"]
+            label = (f"{c['name']} the {c['class']}, level {c['level']}"
+                     + (f", {g['location']}" if g.get("location") else ""))
+            when = g.get("saved", "")[:16].replace("T", " ")
+            loaded.append((g, p))
+            print(f"  {len(loaded)}) {label}  " + paint(when, DIM))
+        except (ValueError, KeyError, OSError):
+            continue
+    print("  n) New adventure")
+    pick = ask("  > ", "1")
+    if pick.isdigit() and 1 <= int(pick) <= len(loaded):
+        game, path = loaded[int(pick) - 1]
+        game.setdefault("pending", [])
+        return game, path
+    return new_game(save_dir)
+
+
+def main() -> None:
+    here = Path(__file__).resolve().parent
+    parser = argparse.ArgumentParser(description="A solo tabletop RPG run by a local AI model.")
+    parser.add_argument("--model", default=os.environ.get("DM_MODEL", "dungeon-master"),
+                        help="Ollama model to use (default: dungeon-master)")
+    parser.add_argument("--host", default=os.environ.get("OLLAMA_HOST", "http://localhost:11434"),
+                        help="where Ollama is running (default: http://localhost:11434)")
+    parser.add_argument("--ctx", type=int, default=8192,
+                        help="context window in tokens (default 8192; try 16384 with 24 GB+ of memory)")
+    parser.add_argument("--new", action="store_true", help="start a new adventure straight away")
+    parser.add_argument("--saves", default=str(here / "saves"), help="folder for saved games")
+    parser.add_argument("--web", action="store_true",
+                        help="play in your browser, with scenery, a map and dice")
+    parser.add_argument("--port", type=int, default=8765, help="port for --web (default 8765)")
+    parser.add_argument("--no-browser", action="store_true",
+                        help="with --web, don't open the browser automatically")
+    args = parser.parse_args()
+
+    client = Ollama(args.host, args.model, args.ctx)
+    if args.web:
+        import web  # the browser screen lives next to this file
+        web.serve(client, Path(args.saves), args.port, not args.no_browser)
+        return
+    banner(client)
+    try:
+        models = client.list_models()
+    except OllamaError as e:
+        print(paint(f"\n  {e}", RED))
+        sys.exit(1)
+    if not client.has_model(models):
+        print(paint(f"\n  Ollama doesn't have the '{args.model}' model yet.", RED))
+        if args.model == "dungeon-master":
+            print("  Run ./setup.sh once to build it.")
+        if models:
+            print("  Models you do have: " + ", ".join(models))
+            print("  Use one with:  python3 dm.py --model NAME")
+        sys.exit(1)
+
+    game, path = choose_game(Path(args.saves), args.new)
+    Session(game, client, path).play()
+
+
+if __name__ == "__main__":
+    main()

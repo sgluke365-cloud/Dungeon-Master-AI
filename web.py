@@ -1,0 +1,359 @@
+"""The browser screen for the Local Dungeon Master.
+
+Start it with:   python3 dm.py --web
+
+It serves one page (ui.html) at http://127.0.0.1:8765. Only this computer can open it:
+the server listens on the loopback address and refuses requests from other websites.
+The DM's words are streamed to the page as they are written. Standard library only.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+import threading
+import traceback
+import webbrowser
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Callable, Optional
+
+import dm
+
+HERE = Path(__file__).resolve().parent
+
+
+class StreamUI:
+    """Sends everything the game shows to the browser as lines of JSON."""
+
+    def __init__(self, send: Callable[[dict], None]):
+        self.send = send
+
+    def begin_reply(self) -> None:
+        self.send({"t": "begin"})
+
+    def reply_text(self, text: str) -> None:
+        if text:
+            self.send({"t": "text", "s": text})
+
+    def end_reply(self) -> None:
+        self.send({"t": "end"})
+
+    def abort_reply(self) -> None:
+        self.send({"t": "abort"})
+
+    def effect(self, kind: str, text: str) -> None:
+        self.send({"t": "fx", "kind": kind, "s": text})
+
+    def roll(self, r: dict) -> None:
+        self.send(dict(r, t="roll"))
+
+    def info(self, text: str) -> None:
+        self.send({"t": "info", "s": text})
+
+    def error(self, text: str) -> None:
+        self.send({"t": "error", "s": text})
+
+    def scene(self, scene: dict) -> None:
+        self.send({"t": "scene", "scene": scene})
+
+
+def quiet_ui() -> StreamUI:
+    return StreamUI(lambda event: None)
+
+
+class App:
+    def __init__(self, client: dm.Ollama, save_dir: Path):
+        self.client = client
+        self.save_dir = save_dir
+        self.session: Optional[dm.Session] = None
+        self.busy = threading.Lock()
+        self.rolled: dict = {}  # class -> stats offered on the new-character screen
+
+    # ---- information for the page
+
+    def status(self) -> dict:
+        try:
+            models = self.client.list_models()
+        except dm.OllamaError as e:
+            return {"ollama": False, "error": str(e), "model": self.client.model,
+                    "has_model": False, "models": []}
+        return {"ollama": True, "error": "", "model": self.client.model,
+                "has_model": self.client.has_model(models), "models": models}
+
+    def saves(self) -> list:
+        if not self.save_dir.exists():
+            return []
+        out = []
+        files = sorted(self.save_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for p in files[:12]:
+            try:
+                g = json.loads(p.read_text(encoding="utf-8"))
+                c = g["character"]
+                out.append({"file": p.name, "name": c["name"], "class": c["class"],
+                            "level": c["level"], "location": g.get("location", ""),
+                            "when": g.get("saved", "")[:16].replace("T", " "),
+                            "scene": g.get("scene") or dm.starting_scene(g.get("setting", ""))})
+            except (ValueError, KeyError, OSError):
+                continue
+        return out
+
+    def view(self) -> Optional[dict]:
+        s = self.session
+        if s is None:
+            return None
+        g, c = s.g, s.ch
+        lvl = c["level"]
+        return {
+            "character": {
+                "name": c["name"], "class": c["class"], "level": lvl, "xp": c["xp"],
+                "next_xp": s.next_level_xp(), "prev_xp": dm.XP_TABLE[lvl - 1],
+                "hp": c["hp"], "max_hp": c["max_hp"], "ac": c["ac"], "gold": c["gold"],
+                "stats": {k: [v, dm.mod(v)] for k, v in c["stats"].items()},
+                "attack": {"name": c["attack"]["name"], "bonus": s.attack_bonus(),
+                           "damage": c["attack"]["damage"]
+                           + dm.fmt_mod(dm.mod(c["stats"][c["attack"]["stat"]]))},
+                "features": c["features"], "backstory": c.get("backstory", ""),
+            },
+            "inventory": dm.group_items(c["inventory"]),
+            "quests": g["quests"],
+            "location": g.get("location", ""),
+            "scene": g["scene"],
+            "trail": g["trail"],
+            "places": g["places"],
+            "pending": s.pending_labels(),
+            "log": g["log"][-120:],
+            "can_undo": bool(s.undo),
+            "started": bool(g["history"]),
+            "summary": g.get("summary", ""),
+            "setting": g.get("setting", ""),
+            "file": s.path.name,
+        }
+
+    # ---- starting and loading games
+
+    def roll_stats(self, cls: str) -> dict:
+        if cls not in dm.CLASSES:
+            raise ValueError("Unknown class.")
+        self.rolled[cls] = dm.roll_stats(cls)
+        return self.rolled[cls]
+
+    def new_game(self, body: dict) -> None:
+        name = str(body.get("name") or "").strip()[:40] or "Wren"
+        cls = body.get("class")
+        if cls not in dm.CLASSES:
+            raise ValueError("Choose a class.")
+        stats = self.rolled.get(cls) or dm.roll_stats(cls)  # the stats the page showed
+        pick = body.get("setting")
+        if isinstance(pick, int) and 0 <= pick < len(dm.SETTINGS):
+            setting = dm.SETTINGS[pick][1]
+        else:
+            setting = str(body.get("custom") or "").strip()[:400] or dm.SETTINGS[0][1]
+        backstory = str(body.get("backstory") or "").strip()[:400]
+        now = datetime.now()
+        game = {
+            "version": 1, "created": now.isoformat(timespec="seconds"), "setting": setting,
+            "character": dm.make_character(name, cls, stats, backstory), "location": "",
+            "quests": [], "summary": "", "history": [], "pending": [], "turn": 0,
+        }
+        path = self.save_dir / f"{dm.slug(name)}-{now:%Y%m%d-%H%M%S}.json"
+        self.session = dm.Session(game, self.client, path, quiet_ui())
+        self.session.save()
+        self.rolled = {}
+
+    def load(self, file: str) -> None:
+        if not re.fullmatch(r"[\w.-]+\.json", file or ""):
+            raise ValueError("That isn't a saved game.")
+        path = self.save_dir / file
+        game = json.loads(path.read_text(encoding="utf-8"))
+        self.session = dm.Session(game, self.client, path, quiet_ui())
+
+    # ---- a turn, streamed
+
+    def turn(self, action: str, text: str, send: Callable[[dict], None]) -> None:
+        s = self.session
+        if s is None:
+            send({"t": "error", "s": "No adventure is open."})
+            return
+        s.ui = StreamUI(send)
+        try:
+            if action == "begin" and not s.g["history"]:
+                s.begin()
+            elif action == "say" and text.strip():
+                s.act(text.strip()[:2000])
+            elif action == "roll" and s.g["pending"]:
+                s.roll_now()
+            elif action == "attack":
+                s.attack(text.strip()[:200])
+            elif action == "retry":
+                if not s.retry():
+                    send({"t": "info", "s": "Nothing to retry yet."})
+        except Exception as e:  # keep the server alive whatever happens
+            traceback.print_exc()
+            send({"t": "error", "s": f"Something went wrong: {e}"})
+        finally:
+            s.ui = quiet_ui()
+        send({"t": "state", "state": self.view()})
+
+
+class Handler(BaseHTTPRequestHandler):
+    app: App = None  # set by serve()
+    port: int = 0
+    server_version = "LocalDM/1.0"
+
+    def log_message(self, *args) -> None:
+        pass
+
+    # ---- helpers
+
+    def _send_json(self, obj, code: int = 200) -> None:
+        data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _same_machine(self) -> bool:
+        """Only this page may drive the game: blocks other websites and DNS tricks."""
+        host = (self.headers.get("Host") or "").split(":")[0]
+        if host not in ("127.0.0.1", "localhost"):
+            return False
+        origin = self.headers.get("Origin")
+        if origin and origin not in (f"http://127.0.0.1:{self.port}", f"http://localhost:{self.port}"):
+            return False
+        return True
+
+    def _body(self) -> dict:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > 100_000:
+            raise ValueError("Request too large.")
+        raw = self.rfile.read(length) if length else b"{}"
+        data = json.loads(raw or b"{}")
+        return data if isinstance(data, dict) else {}
+
+    # ---- routes
+
+    def do_GET(self) -> None:
+        if not self._same_machine():
+            return self._send_json({"error": "Not allowed."}, 403)
+        path = self.path.split("?")[0]
+        app = self.app
+        if path in ("/", "/index.html"):
+            data = (HERE / "ui.html").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+        elif path == "/api/hello":
+            self._send_json({
+                "status": app.status(), "saves": app.saves(), "state": app.view(),
+                "classes": [{"name": n, "blurb": c["blurb"]} for n, c in dm.CLASSES.items()],
+                "settings": [label for label, _ in dm.SETTINGS],
+            })
+        elif path == "/api/state":
+            self._send_json({"state": app.view()})
+        else:
+            self._send_json({"error": "Not found."}, 404)
+
+    def do_POST(self) -> None:
+        if not self._same_machine() or \
+                "application/json" not in (self.headers.get("Content-Type") or ""):
+            return self._send_json({"error": "Not allowed."}, 403)
+        app = self.app
+        path = self.path.split("?")[0]
+        try:
+            body = self._body()
+        except ValueError as e:
+            return self._send_json({"error": str(e)}, 400)
+
+        if path == "/api/turn":
+            return self._turn(body)
+        if not app.busy.acquire(blocking=False):
+            return self._send_json({"error": "The DM is still speaking."}, 409)
+        try:
+            if path == "/api/stats":
+                self._send_json({"stats": app.roll_stats(body.get("class", ""))})
+            elif path == "/api/new":
+                app.new_game(body)
+                self._send_json({"state": app.view()})
+            elif path == "/api/load":
+                app.load(str(body.get("file", "")))
+                self._send_json({"state": app.view()})
+            elif path == "/api/undo":
+                if app.session is None or not app.session.undo_turn():
+                    self._send_json({"error": "Nothing to undo."}, 400)
+                else:
+                    self._send_json({"state": app.view()})
+            elif path == "/api/leave":
+                if app.session:
+                    app.session.save()
+                app.session = None
+                self._send_json({"saves": app.saves()})
+            else:
+                self._send_json({"error": "Not found."}, 404)
+        except (ValueError, KeyError, OSError) as e:
+            self._send_json({"error": str(e) or "That didn't work."}, 400)
+        finally:
+            app.busy.release()
+
+    def _turn(self, body: dict) -> None:
+        app = self.app
+        if not app.busy.acquire(blocking=False):
+            return self._send_json({"error": "The DM is still speaking."}, 409)
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            gone = [False]
+
+            def send(event: dict) -> None:
+                if gone[0]:
+                    return  # the page was closed; finish the turn anyway so it's saved
+                try:
+                    self.wfile.write((json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8"))
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    gone[0] = True
+
+            app.turn(str(body.get("action", "")), str(body.get("text", "")), send)
+        finally:
+            app.busy.release()
+
+
+def serve(client: dm.Ollama, save_dir: Path, port: int = 8765, open_browser: bool = True) -> None:
+    app = App(client, save_dir)
+    httpd = None
+    for p in range(port, port + 20):
+        try:
+            httpd = ThreadingHTTPServer(("127.0.0.1", p), Handler)
+            break
+        except OSError:
+            continue
+    if httpd is None:
+        print(dm.paint(f"  Couldn't find a free port near {port}.", dm.RED))
+        sys.exit(1)
+    httpd.daemon_threads = True
+    Handler.app = app
+    Handler.port = httpd.server_address[1]
+    url = f"http://127.0.0.1:{Handler.port}/"
+    print(dm.paint("\n  ⚔  LOCAL DUNGEON MASTER  ⚔", dm.BOLD, dm.MAGENTA))
+    print(f"  Your game is at  {dm.paint(url, dm.CYAN, dm.BOLD)}")
+    print(dm.paint("  Only this computer can open it. Press Ctrl+C here to stop.", dm.DIM))
+    if open_browser:
+        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if app.session:
+            app.session.save()
+        httpd.server_close()
+        print(dm.paint("\n  Game saved. The lantern goes out.", dm.DIM))

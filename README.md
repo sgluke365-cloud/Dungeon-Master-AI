@@ -1,0 +1,105 @@
+# Local Dungeon Master
+
+A solo tabletop RPG run by an AI Dungeon Master on your own Mac. It doesn't use the internet or need an account, and it costs nothing per turn.
+
+You can play it two ways:
+
+- **In your browser** (`python3 dm.py --web`) with simple, moody visuals: a silhouette landscape that changes with the place, time of day and weather, a map of your journey, a d20 you can watch roll, and your character card.
+- **In Terminal** (`python3 dm.py`), as pure text.
+
+## Setup (once)
+
+1. Install Ollama from https://ollama.com/download (or `brew install ollama`) and open it.
+2. In Terminal, from this folder:
+   ```bash
+   chmod +x setup.sh
+   ./setup.sh
+   ```
+   This checks how much memory your Mac has, downloads a suitable model (about 3 to 18 GB), and builds the `dungeon-master` model.
+3. Play:
+   ```bash
+   python3 dm.py --web     # in your browser
+   python3 dm.py           # in Terminal
+   ```
+
+Needs Python 3.9+ (already on your Mac if you have the Xcode Command Line Tools). No `pip install` needed.
+
+## Playing in the browser
+
+`python3 dm.py --web` starts a small server and opens http://127.0.0.1:8765 in your browser. Only your Mac can open it. Leave the Terminal window open while you play, and press **Ctrl+C** there to stop.
+
+- Type what your character does and press **Enter**.
+- When the DM calls for a roll, a **Roll the dice** bar appears. Press **Enter** or click it.
+- **Undo** takes back your last turn. **Retry** has the DM rewrite its last reply, with the same dice.
+- **Leave** saves and goes back to the title screen, where you can start a new tale or continue an old one.
+
+### How the pictures work
+
+As it narrates, the local model also writes a few hidden words like `[SCENE forest night rain]`. The page turns those into a picture straight away, with no image model and no waiting. There are 17 kinds of place:
+
+tavern · room · cave · dungeon · temple · castle · ruins · town · city · ship · sea · lake · swamp · desert · mountains · forest · plains
+
+Each can be at dawn, day, dusk or night, in clear weather, rain, snow, fog or storm. The mood (calm, tense, danger, mystery or wonder) tints the picture. If the model forgets the scene words, the engine guesses them from the place name and the story text. "Thornwood" becomes a forest and "Ravenhold" a castle.
+
+The pictures are deliberately simple silhouettes, so most of the detail is still yours to imagine. Each place is drawn from its name, so it looks the same every time you come back.
+
+Opening `ui.html` directly (double-click it) shows a **preview** with sample scenes, so you can see the look without the game running.
+
+## Playing in Terminal
+
+Type what your character does or says: `I search the altar` or `"Who sent you?"`. When the DM asks for a roll, press **Enter** and real dice are rolled.
+
+| Command | What it does |
+|---|---|
+| `/sheet` | character sheet |
+| `/inv` | inventory and gold |
+| `/quests` | quest journal |
+| `/recap` | the story so far |
+| `/attack goblin` | attack straight away |
+| `/roll 2d6+1` | roll any dice |
+| `/undo` | take back your last turn |
+| `/retry` | have the DM rewrite its last reply (same dice) |
+| `/save` | save now (it also autosaves every turn) |
+| `/quit` | save and exit (Ctrl+D works too) |
+
+Press **Ctrl+C** while the DM is talking to stop that reply.
+
+Saved games live in `saves/` and work in both versions.
+
+## Choosing a model
+
+`setup.sh` picks one for you:
+
+| Your Mac's memory | Model | Download |
+|---|---|---|
+| 8 GB | `qwen3.5:4b` | ~3.4 GB |
+| 16 to 24 GB | `gemma4:12b` | ~8 GB |
+| 32 GB+ | `gemma4:26b` | ~16 to 19 GB |
+
+To try another, rebuild with it (`./setup.sh gemma4:31b`), or skip the custom model with `python3 dm.py --web --model llama3.1:8b`. Bigger models tell better stories and follow the rules more reliably. Smaller ones reply faster.
+
+With 24 GB+ of memory, give the DM a longer memory: `--ctx 16384`.
+
+## How it works
+
+- `Modelfile` builds your `dungeon-master` model: an open model with a DM personality.
+- `dm.py` is the game engine. It does the things models are bad at: real dice, the character sheet, HP, XP and level-ups, inventory, quests, saving, and summarising the story once it outgrows the model's memory.
+- `web.py` serves the browser screen and streams the DM's words to it as they're written.
+- `ui.html` is the browser screen: the scene painter, map, dice and character card.
+
+The DM controls the game with hidden tags: `[HP -5]`, `[ITEM + Silver dagger]`, `[CHECK DEX DC12 sneak past the guard]`, `[ATTACK AC13 goblin]`, `[SCENE cave]`. The engine strips them out, applies them, and shows you the result. Your rolls happen in the engine, so the dice can't fudge. Monster rolls come from a "dice tray" of real random numbers the engine hands the DM every turn.
+
+## Quick mode
+
+To just chat with the DM, without the engine:
+```bash
+ollama run dungeon-master
+```
+
+## Troubleshooting
+
+- **"Can't reach Ollama"**: open the Ollama app, or run `ollama serve` in another Terminal tab.
+- **"doesn't have the 'dungeon-master' model"**: run `./setup.sh`.
+- **The DM forgets to ask for rolls, or the picture doesn't match**: try Retry, or use a bigger model.
+- **Slow replies**: the first reply loads the model (10 to 30 s). After that it should be quick.
+- **The browser didn't open**: go to http://127.0.0.1:8765 yourself. If that port is busy, the Terminal window shows the address it used instead.
