@@ -7,12 +7,18 @@ built by ./setup.sh. No other packages.
     python3 dm.py                      continue a saved game or start a new one
     python3 dm.py --new                start a new game straight away
     python3 dm.py --model gemma4:12b   use any Ollama model directly
+    python3 dm.py --web                play in your browser
+    python3 dm.py --version            show which version this is
 
 The model tells the story. This script does what language models are bad at:
 real dice, the character sheet, hit points, inventory, saving, and remembering
 the story once it no longer fits in the model's context window.
 """
 from __future__ import annotations
+
+# The version of the game. Raise it on every update and add a CHANGELOG.md entry
+# (MAJOR.MINOR.PATCH: fixes -> patch, new features -> minor, breaking changes -> major).
+__version__ = "1.2.0"
 
 import argparse
 import copy
@@ -760,6 +766,7 @@ class Session:
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.g["saved"] = datetime.now().isoformat(timespec="seconds")
+        self.g["app_version"] = __version__  # which version of the game last saved it
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.g, indent=2, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, self.path)
@@ -1348,7 +1355,7 @@ class Session:
 
 def banner(client: Ollama) -> None:
     print()
-    print(paint("  ⚔  LOCAL DUNGEON MASTER  ⚔", BOLD, MAGENTA))
+    print(paint("  ⚔  LOCAL DUNGEON MASTER  ⚔", BOLD, MAGENTA) + paint(f"  v{__version__}", DIM))
     print(paint(f"  model: {client.model}, running on this computer", DIM))
     print(paint("  tip: python3 dm.py --web plays it in your browser, with scenery and dice", DIM))
 
@@ -1440,6 +1447,8 @@ def main() -> None:
                         help="where Ollama is running (default: http://localhost:11434)")
     parser.add_argument("--ctx", type=int, default=8192,
                         help="context window in tokens (default 8192; try 16384 with 24 GB+ of memory)")
+    parser.add_argument("--version", action="version",
+                        version=f"Local Dungeon Master {__version__}")
     parser.add_argument("--new", action="store_true", help="start a new adventure straight away")
     parser.add_argument("--saves", default=str(here / "saves"), help="folder for saved games")
     parser.add_argument("--web", action="store_true",

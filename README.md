@@ -89,6 +89,20 @@ With 24 GB+ of memory, give the DM a longer memory: `--ctx 16384`.
 
 The DM controls the game with hidden tags: `[HP -5]`, `[ITEM + Silver dagger]`, `[CHECK DEX DC12 sneak past the guard]`, `[ATTACK AC13 goblin]`, `[SCENE cave]`. The engine strips them out, applies them, and shows you the result. Your rolls happen in the engine, so the dice can't fudge. Monster rolls come from a "dice tray" of real random numbers the engine hands the DM every turn.
 
+## Versions
+
+Run `python3 dm.py --version` to see which version you have. It also shows when the game starts, and under the title in the browser. `CHANGELOG.md` lists what changed in each version.
+
+Each release comes as `local-dungeon-master-vX.Y.Z.zip`. Keep the old zips if you might want to go back. The folder also has a git history with a tag per version:
+
+```bash
+git tag                 # list the versions
+git checkout v1.1.0     # switch to an older version (your saves are left alone)
+git checkout main       # back to the latest
+```
+
+To make a release yourself: raise `__version__` in `dm.py`, add an entry to `CHANGELOG.md`, then run `./release.sh`.
+
 ## Quick mode
 
 To just chat with the DM, without the engine:

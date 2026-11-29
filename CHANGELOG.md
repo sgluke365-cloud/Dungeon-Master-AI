@@ -1,0 +1,38 @@
+# Changelog
+
+Every version of Local Dungeon Master, newest first.
+
+Versions are MAJOR.MINOR.PATCH. PATCH is for bug fixes and small tweaks. MINOR adds features, and your saves keep working. MAJOR means something works differently (such as the save format, or how you start the game), and the notes say what to do.
+
+To see which version you have, run `python3 dm.py --version`.
+
+## [1.2.0] - 2026-11-29
+
+### Added
+- Version number, shown when the game starts in Terminal and on the browser title screen.
+- `python3 dm.py --version` prints the version.
+- Saved games record which version of the game last saved them (`app_version`).
+- This changelog.
+- Git history in the game folder, with a tag for each release (`git tag` lists them).
+- `release.sh`, which checks the version and changelog, commits, tags, and builds `local-dungeon-master-vX.Y.Z.zip`.
+- `CLAUDE.md`, with the versioning rule for anyone (or any Claude) updating the game.
+
+## [1.1.0] - 2026-11-25
+
+### Added
+- Browser version: `python3 dm.py --web`.
+- Silhouette scenes for 17 kinds of place, each at dawn, day, dusk or night, with rain, snow, fog or storm, tinted by mood.
+- `[SCENE ...]` tag for the DM, with a fallback that guesses the scene from the place name and story.
+- Map of the places you've visited, a rolling d20, a character card, and Undo and Retry buttons.
+- Title screen with saved games and character creation.
+- Preview mode: open `ui.html` on its own to see sample scenes.
+
+## [1.0.0] - 2026-11-25
+
+### Added
+- First release: a solo tabletop RPG in Terminal, run by a local Ollama model.
+- `Modelfile` and `setup.sh` to build the `dungeon-master` model to suit your Mac's memory.
+- Real dice, character creation (four classes), HP, XP and levels, inventory, gold and quests.
+- Autosave, `/undo`, `/retry`, and story summaries so long campaigns fit the model's memory.
+
+The files for 1.0.0 were not kept, so the git history starts at 1.1.0.

@@ -1,0 +1,6 @@
+# Your saved games stay out of the version history, so switching versions never touches them.
+saves/
+*.tmp
+__pycache__/
+*.pyc
+.DS_Store

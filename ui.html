@@ -202,6 +202,8 @@ details p{margin:8px 0 0}
 .card h1{margin:0;font-weight:400;font-size:40px;letter-spacing:.01em}
 .card h1 span{color:var(--amber)}
 .sub{margin:8px 0 26px;color:var(--soft);font-size:17px;font-style:italic}
+.ver{margin:-18px 0 22px;font:600 10.5px var(--sans);letter-spacing:.18em;text-transform:uppercase;color:var(--faint)}
+.ver:empty{display:none}
 .card h2{margin:26px 0 10px;font:600 10.5px var(--sans);letter-spacing:.22em;text-transform:uppercase;color:var(--mute)}
 .saves{display:grid;gap:8px}
 .save{display:flex;align-items:baseline;gap:12px;width:100%;padding:13px 16px;border-radius:12px;border:1px solid var(--line2);background:rgba(255,255,255,.02);text-align:left}
@@ -315,6 +317,7 @@ textarea.field{resize:vertical;min-height:70px;font-size:15.5px;line-height:1.45
   <div class="card" id="home">
     <h1>Local <span>Dungeon</span> Master</h1>
     <p class="sub">A story told by a model on your own machine.</p>
+    <div class="ver" id="ver"></div>
     <div id="homebody"></div>
   </div>
   <div class="card" id="create" hidden>
@@ -1184,6 +1187,7 @@ function showTitle(view) {
   $("#titlebg").innerHTML = paintScene(Object.assign({}, TITLE_SCENE, sc), (HELLO && HELLO.saves && HELLO.saves[0] && HELLO.saves[0].location) || "title");
 }
 function renderHome() {
+  $("#ver").textContent = HELLO.version ? "Version " + HELLO.version : "";
   const st = HELLO.status, body = $("#homebody");
   let h = "";
   if (!st.ollama) h += `<div class="warn"><p><b>Ollama isn't answering.</b> Open the Ollama app (or run <code>ollama serve</code> in Terminal), then check again.</p><button class="ghost" id="recheck">Check again</button></div>`;

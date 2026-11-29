@@ -254,6 +254,7 @@ class Handler(BaseHTTPRequestHandler):
                 "status": app.status(), "saves": app.saves(), "state": app.view(),
                 "classes": [{"name": n, "blurb": c["blurb"]} for n, c in dm.CLASSES.items()],
                 "settings": [label for label, _ in dm.SETTINGS],
+                "version": dm.__version__,
             })
         elif path == "/api/state":
             self._send_json({"state": app.view()})
@@ -343,7 +344,8 @@ def serve(client: dm.Ollama, save_dir: Path, port: int = 8765, open_browser: boo
     Handler.app = app
     Handler.port = httpd.server_address[1]
     url = f"http://127.0.0.1:{Handler.port}/"
-    print(dm.paint("\n  ⚔  LOCAL DUNGEON MASTER  ⚔", dm.BOLD, dm.MAGENTA))
+    print(dm.paint("\n  ⚔  LOCAL DUNGEON MASTER  ⚔", dm.BOLD, dm.MAGENTA)
+          + dm.paint(f"  v{dm.__version__}", dm.DIM))
     print(f"  Your game is at  {dm.paint(url, dm.CYAN, dm.BOLD)}")
     print(dm.paint("  Only this computer can open it. Press Ctrl+C here to stop.", dm.DIM))
     if open_browser:
