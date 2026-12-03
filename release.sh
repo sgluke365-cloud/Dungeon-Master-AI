@@ -6,7 +6,8 @@
 #   3. Run ./release.sh
 #
 # It checks both, commits everything, tags vX.Y.Z, and writes
-# local-dungeon-master-vX.Y.Z.zip next to this folder. Saved games are not included.
+# local-dungeon-master-vX.Y.Z.zip next to this folder. Saved games and the narration
+# model (voice/) are not included.
 set -euo pipefail
 cd "$(dirname "$0")"
 GAME_DIR="$(pwd)"
@@ -51,7 +52,7 @@ git ${WHO[@]+"${WHO[@]}"} tag -a "$TAG" -m "Local Dungeon Master $VERSION"
 
 ZIP="$(dirname "$GAME_DIR")/local-dungeon-master-$TAG.zip"
 rm -f "$ZIP"
-(cd .. && zip -qr "$ZIP" "$FOLDER" -x "$FOLDER/saves/*" "*/__pycache__/*" "*.pyc" "*.tmp" "*.DS_Store")
+(cd .. && zip -qr "$ZIP" "$FOLDER" -x "$FOLDER/saves/*" "$FOLDER/voice/*" "*/__pycache__/*" "*.pyc" "*.tmp" "*.DS_Store")
 
 echo "Released $TAG"
 echo "  zip:     $ZIP"

@@ -1,6 +1,6 @@
 # Notes for Claude
 
-Local Dungeon Master: a solo tabletop RPG run by a local Ollama model. `dm.py` is the engine and terminal game, `web.py` the local server for `--web`, `ui.html` the browser screen, `Play Dungeon Master.command` the double-click launcher (keep it compatible with macOS's bash 3.2). Standard library only, Python 3.9+.
+Local Dungeon Master: a solo tabletop RPG run by a local Ollama model. `dm.py` is the engine and terminal game, `web.py` the local server for `--web`, `ui.html` the browser screen, `Play Dungeon Master.command` the double-click launcher (keep it compatible with macOS's bash 3.2), `voice.py` the Kokoro narration worker. It runs in `voice/env` (Python 3.12, made by `setup-voice.sh`), not the game's Python. `voice/` is never committed or zipped. Standard library only, Python 3.9+.
 
 ## Every update gets a new version
 

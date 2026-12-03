@@ -6,6 +6,18 @@ Versions are MAJOR.MINOR.PATCH. PATCH is for bug fixes and small tweaks. MINOR a
 
 To see which version you have, run `python3 dm.py --version`.
 
+## [1.4.0] - 2026-12-04
+
+### Added
+- Narration: the Dungeon Master reads the story aloud with Kokoro, a natural-sounding voice model that runs on your Mac. Speaking starts while the DM is still writing.
+- Every character who speaks gets their own voice, kept for the whole story. The DM marks who is talking with a `[VOICE Name man]` tag. When it forgets, the game works out the speaker from nearby names, or lets the narrator read the line.
+- Voice menu in the game: turn narration on or off, choose the narrator from Kokoro's 28 English voices, change the speed, and see which voice each character has.
+- A speaker button on every DM message reads it aloud again. Press Escape to stop reading.
+- `setup-voice.sh` sets up narration once (its own Python and the Kokoro model, about 500 MB). `Play Dungeon Master` offers to run it the first time.
+
+### Changed
+- Starting a new action stops the narration of the previous one.
+
 ## [1.3.0] - 2026-12-04
 
 ### Added

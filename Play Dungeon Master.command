@@ -2,7 +2,7 @@
 # Local Dungeon Master: double-click this file to play.
 #
 # It starts Ollama if it isn't running, builds the AI model the first time,
-# and opens the game in your browser. To stop, click Quit in the game,
+# offers to set up narration once, and opens the game in your browser. To stop, click Quit in the game,
 # or close this window. The game saves after every turn.
 #
 # Written for the bash that comes with macOS (3.2), so keep it simple.
@@ -77,6 +77,24 @@ if ! has_model; then
   fi
   ./setup.sh || finish "Setup didn't finish. The messages above say what went wrong." 1
   has_model || finish "The model still isn't there. Double-click this file to try again." 1
+  echo
+fi
+
+# Narration (Kokoro) is optional: offer it once.
+if { [ ! -x voice/env/bin/python ] || [ ! -s voice/kokoro-v1.0.onnx ]; } && [ ! -f voice/.no-thanks ]; then
+  say "New: the Dungeon Master can read the story aloud, with its own voice for each character." \
+      "Setting it up downloads about 500 MB, once."
+  echo
+  answer=n
+  read -r -p "  Set up narration now? [Y/n] " answer || answer=n
+  case "$answer" in
+    [nN]*)
+      mkdir -p voice && touch voice/.no-thanks
+      say "No problem. To add it later, run ./setup-voice.sh from the game folder." ;;
+    *)
+      ./setup-voice.sh || say "Narration setup didn't finish, so the game starts without it." \
+                              "Run ./setup-voice.sh to try again." ;;
+  esac
   echo
 fi
 

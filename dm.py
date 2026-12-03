@@ -18,7 +18,7 @@ from __future__ import annotations
 
 # The version of the game. Raise it on every update and add a CHANGELOG.md entry
 # (MAJOR.MINOR.PATCH: fixes -> patch, new features -> minor, breaking changes -> major).
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 import argparse
 import copy
@@ -335,7 +335,7 @@ class Ollama:
 
 # --------------------------------------------------------------------------- text output
 
-TAG_NAMES = "HP|GOLD|XP|ITEM|QUEST|LOCATION|SCENE|CHECK|ATTACK|ROLL"
+TAG_NAMES = "HP|GOLD|XP|ITEM|QUEST|LOCATION|SCENE|VOICE|CHECK|ATTACK|ROLL"
 TAG_RE = re.compile(r"\[\s*(" + TAG_NAMES + r")\b([^\]\n]*)\]", re.I)
 THINK_RE = re.compile(r"<think>.*?(</think>|$)", re.S)
 
@@ -347,16 +347,26 @@ def strip_tags(text: str) -> str:
 
 
 class StreamFilter:
-    """Removes [TAGS] and <think> blocks from streamed text and collects the tags."""
+    """Removes [TAGS] and <think> blocks from streamed text and collects the tags.
 
-    def __init__(self):
+    on_event, if given, hears ("text", s) and ("tag", name, arg) in the order they occur,
+    so narration knows which words a [VOICE ...] tag applies to."""
+
+    def __init__(self, on_event: Optional[Callable[..., None]] = None):
         self.buf = ""
         self.in_think = False
         self.tags: List[Tuple[str, str]] = []
+        self.on_event = on_event
 
     def feed(self, text: str) -> str:
         self.buf += text
-        out = []
+        out: List[str] = []
+
+        def emit(piece: str) -> None:
+            if piece:
+                out.append(piece)
+                if self.on_event:
+                    self.on_event("text", piece)
         while self.buf:
             if self.in_think:
                 end = self.buf.find("</think>")
@@ -368,10 +378,10 @@ class StreamFilter:
                 continue
             m = re.search(r"[\[<]", self.buf)
             if not m:
-                out.append(self.buf)
+                emit(self.buf)
                 self.buf = ""
                 break
-            out.append(self.buf[:m.start()])
+            emit(self.buf[:m.start()])
             self.buf = self.buf[m.start():]
             if self.buf[0] == "<":
                 if self.buf.startswith("<think>"):
@@ -380,31 +390,36 @@ class StreamFilter:
                 elif "<think>".startswith(self.buf):
                     break  # wait for more text
                 else:
-                    out.append("<")
+                    emit("<")
                     self.buf = self.buf[1:]
                 continue
             close, newline = self.buf.find("]"), self.buf.find("\n")
             if newline != -1 and (close == -1 or newline < close):
-                out.append("[")  # not a tag: tags never span lines
+                emit("[")  # not a tag: tags never span lines
                 self.buf = self.buf[1:]
             elif close == -1:
                 if len(self.buf) > 160:
-                    out.append("[")
+                    emit("[")
                     self.buf = self.buf[1:]
                 else:
                     break  # wait for the rest of the tag
             else:
                 tag = TAG_RE.fullmatch(self.buf[:close + 1])
                 if tag:
-                    self.tags.append((tag.group(1).upper(), tag.group(2).strip()))
+                    name, arg = tag.group(1).upper(), tag.group(2).strip()
+                    self.tags.append((name, arg))
+                    if self.on_event:
+                        self.on_event("tag", name, arg)
                     self.buf = self.buf[close + 1:]
                 else:
-                    out.append("[")
+                    emit("[")
                     self.buf = self.buf[1:]
         return "".join(out)
 
     def flush(self) -> str:
         rest, self.buf = ("" if self.in_think else self.buf), ""
+        if rest and self.on_event:
+            self.on_event("text", rest)
         return rest
 
 
@@ -501,6 +516,213 @@ class Printer:
         sys.stdout.flush()
 
 
+# --------------------------------------------------------------------------- narration
+
+# Kokoro's English voices, best first within each group (from Kokoro's own quality grades).
+FEMALE_VOICES = ["af_heart", "af_bella", "af_nicole", "bf_emma", "af_aoede", "af_kore", "af_sarah",
+                 "bf_isabella", "af_alloy", "af_nova", "af_sky", "bf_alice", "bf_lily", "af_jessica",
+                 "af_river"]
+MALE_VOICES = ["am_fenrir", "am_michael", "am_puck", "bm_george", "bm_fable", "bm_lewis", "am_echo",
+               "am_eric", "am_liam", "am_onyx", "bm_daniel", "am_santa", "am_adam"]
+DEEP_VOICES = ["am_onyx", "am_fenrir", "bm_lewis", "bm_daniel"]  # monsters and creatures
+ALL_VOICES = FEMALE_VOICES + MALE_VOICES
+DEFAULT_NARRATOR = "af_heart"
+
+
+def voice_label(voice: str) -> str:
+    """'bm_fable' -> 'Fable (British man)'."""
+    accent = {"a": "American", "b": "British"}.get(voice[:1], "")
+    who = {"f": "woman", "m": "man"}.get(voice[1:2], "")
+    return f"{voice[3:].capitalize()} ({accent} {who})".replace("( ", "(").replace(" )", ")")
+
+
+def valid_voice(voice: str) -> bool:
+    """A Kokoro voice, or a blend of two written 'af_sarah+af_nicole'."""
+    parts = str(voice).split("+")
+    return 1 <= len(parts) <= 2 and all(v in ALL_VOICES for v in parts)
+
+
+KIND_WORDS = {
+    "female": {"woman", "women", "girl", "lady", "female", "she", "her", "queen", "witch", "mother",
+               "grandmother", "wife", "daughter", "sister", "maiden", "matron", "priestess", "princess",
+               "duchess", "aunt", "crone", "hag", "widow"},
+    "male": {"man", "men", "boy", "male", "he", "him", "king", "father", "grandfather", "husband",
+             "son", "brother", "lord", "priest", "prince", "duke", "uncle", "gentleman", "lad"},
+    "creature": {"creature", "monster", "beast", "goblin", "orc", "troll", "ogre", "dragon", "demon",
+                 "giant", "undead", "skeleton", "ghoul", "spirit", "ghost", "wolf", "golem", "fiend"},
+    "young": {"young", "child", "kid", "girl", "boy", "little", "lad", "youth"},
+    "old": {"old", "elderly", "elder", "aged", "ancient", "crone", "hag", "grandmother", "grandfather"},
+    "deep": {"gruff", "deep", "rough", "booming", "hoarse", "gravelly"},
+}
+DESCRIBING = set().union(*KIND_WORDS.values()) | {"a", "an", "the", "voice", "speaking", "with",
+                                                   "and", "-", "–", "—", "kind", "type"}
+
+
+def parse_voice_tag(arg: str) -> Tuple[str, set]:
+    """'[VOICE Old Tom, old man]' -> ('Old Tom', {'old', 'male'}). Describing words come last."""
+    arg = arg.strip().strip(".")
+    if re.search(r"[,|:;]", arg):
+        name, _, desc = re.split(r"([,|:;])", arg, maxsplit=1)
+        words = desc.lower().split()
+    else:
+        words = arg.split()
+        cut = len(words)
+        while cut > 1 and re.sub(r"[^a-z\-–—]", "", words[cut - 1].lower()) in DESCRIBING:
+            cut -= 1
+        name, words = " ".join(words[:cut]), [w.lower() for w in words[cut:]]
+    words = {re.sub(r"[^a-z]", "", w) for w in words}
+    kinds = {k for k, vocab in KIND_WORDS.items() if words & vocab}
+    return name.strip(" \"'"), kinds
+
+
+def speakable(text: str) -> str:
+    """Markdown and stray symbols out, whitespace tidied: what Kokoro should actually read."""
+    text = re.sub(r"[*_#`~>|]+", "", text)
+    text = re.sub(r"[\"“”]", "", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text if re.search(r"[A-Za-z0-9]", text) else ""
+
+
+class Speech:
+    """Splits the DM's reply into spoken pieces while it streams.
+
+    Narration goes to the narrator. Words in double quotes go to whoever a [VOICE ...] tag named
+    just before them; if there was no tag, the nearest known character name decides, otherwise the
+    narrator reads them. Pieces are sentence-sized so speaking can start before the reply ends.
+    """
+
+    OPEN, CLOSE = '"“', '"”'
+    ENDS = ".!?…"
+
+    def __init__(self, emit: Callable[[Optional[str], str], None],
+                 known_names: Callable[[], List[str]]):
+        self.emit = emit
+        self.known_names = known_names
+        self.buf: List[str] = []
+        self.in_quote = False
+        self.next_speaker: Optional[str] = None
+        self.quote_who: Optional[str] = None
+        self.recent = ""                        # the last bit of narration, to spot a name
+        self.pending: Optional[Tuple[str, str]] = None   # untagged quote awaiting its speaker
+        self.after = ""                         # narration since that quote
+        self.ended = False                      # last character ended a sentence
+        self.last_who: Optional[str] = None     # who spoke last in this paragraph
+
+    # ---- input
+
+    def tag(self, name: str, arg: str) -> None:
+        if name == "VOICE":
+            speaker, _ = parse_voice_tag(arg)
+            self.next_speaker = speaker or None
+
+    def text(self, s: str) -> None:
+        for ch in s:
+            if self.in_quote:
+                self._quoted(ch)
+            else:
+                self._narrated(ch)
+
+    def flush(self) -> None:
+        if self.in_quote:
+            self._close_quote()
+        self._narration_out()
+        self._resolve(force=True)
+
+    # ---- inside quotes
+
+    def _quoted(self, ch: str) -> None:
+        if ch in self.CLOSE:
+            self._close_quote()
+            return
+        self.buf.append(ch)
+        # a long speech from a known speaker is spoken a sentence at a time
+        if self.quote_who and self.ended and ch.isspace() and len(self.buf) > 240:
+            self.emit(self.quote_who, "".join(self.buf))
+            self.buf = []
+        self.ended = ch in self.ENDS
+
+    def _close_quote(self) -> None:
+        said, self.buf, self.in_quote = "".join(self.buf), [], False
+        if not speakable(said):
+            return
+        if self.quote_who:
+            self.last_who = self.quote_who
+            self.emit(self.quote_who, said)
+        else:
+            self.pending, self.after = (said, self.recent), ""
+
+    # ---- outside quotes
+
+    def _narrated(self, ch: str) -> None:
+        if ch in self.OPEN:
+            self._narration_out()
+            self._resolve(force=True)
+            self.in_quote, self.quote_who, self.next_speaker = True, self.next_speaker, None
+            self.ended = False
+            return
+        self.buf.append(ch)
+        self.recent = (self.recent + ch)[-160:]
+        if self.pending:
+            self.after += ch
+            if len(self.after) >= 90 or ch == "\n":
+                self._resolve(force=True)
+        if ch == "\n" and len(self.buf) > 1 and self.buf[-2] == "\n":
+            self._narration_out()
+            self.last_who = None  # a new paragraph: the last speaker no longer carries over
+        elif ch.isspace() and self.ended and len("".join(self.buf).strip()) >= 60:
+            self._narration_out()
+        self.ended = ch in self.ENDS or (self.ended and ch in "\"')”’")
+
+    def _narration_out(self) -> None:
+        if self.pending:
+            self._resolve(force=True)  # the quote came first, so it's spoken first
+        text, self.buf = "".join(self.buf), []
+        if speakable(text):
+            self.emit(None, text)
+
+    def _resolve(self, force: bool = False) -> None:
+        if not self.pending:
+            return
+        said, before = self.pending
+        self.pending = None
+        who = self._guess_speaker(before, self.after)
+        if not who and self.last_who and not self._other_speaker(self.after[:60]):
+            who = self.last_who  # '"...," he mutters. "...": the same speaker carries on
+        if who:
+            self.last_who = who
+        self.emit(who, said)
+
+    def _other_speaker(self, text: str) -> bool:
+        """Does the text name someone else speaking ("a voice calls", "the guard says")?"""
+        return bool(re.search(r"\b(a|an|the|another|someone|somebody)\s+\w+\s+(says?|calls?|shouts?|whispers?|"
+                              r"cries|cry|mutters?|growls?|answers?|replies|reply|asks?)\b", text, re.I))
+
+    def _guess_speaker(self, before: str, after: str) -> Optional[str]:
+        """Who said an untagged quote: a known name just after it ("...," Mara says), else just before."""
+        names = [n for n in self.known_names() if n]
+        if not names:
+            return None
+
+        def keys(name: str) -> List[str]:  # "Captain Mara Vell" also answers to "Mara" and "Vell"
+            return [name] + [w for w in name.split() if len(w) >= 3 and w[0].isupper()
+                             and w.lower() not in {"the", "old", "young", "captain", "sir", "lady", "lord"}]
+
+        def first_hit(text: str, last: bool) -> Optional[str]:
+            best = None
+            for name in names:
+                for key in keys(name):
+                    for m in re.finditer(r"\b" + re.escape(key) + r"\b", text):
+                        pos = m.start()
+                        if best is None or (pos > best[0] if last else pos < best[0]):
+                            best = (pos, name)
+            return best[1] if best else None
+
+        # Before the quote, only the same paragraph's last sentence counts ("Mara leans in: ...").
+        same_para = before.split("\n\n")[-1].rstrip()
+        sentences = re.split(r"(?<=[.!?…])\s+", same_para)
+        return first_hit(after[:90], last=False) or first_hit(sentences[-1] if sentences else "", last=True)
+
+
 # --------------------------------------------------------------------------- prompts
 
 DM_PERSONA = """You are the Dungeon Master, running a solo tabletop fantasy roleplaying game for one player.
@@ -512,7 +734,8 @@ STYLE
 - Never decide what the player character says, thinks, feels or does.
 - Be fair: danger is real, clever ideas deserve to work, and failure should make the story more interesting, not end it.
 - Mix exploration, conversation, puzzles and combat. Plant hooks and pay them off later.
-- Stay consistent with the story so far, the character sheet and everything already said."""
+- Stay consistent with the story so far, the character sheet and everything already said.
+- Put everything a character says in double quotes."""
 
 ENGINE_RULES = """THE GAME ENGINE
 A game engine tracks the character sheet and rolls the dice. You talk to it with tags in square brackets. The player never sees the tags; the engine applies them and shows the effect. Write a tag every time something changes. Never print the character sheet yourself.
@@ -524,6 +747,7 @@ Tags that change things:
 [ITEM + Silver dagger]  [ITEM - Healing potion]  whenever something is gained, used up, lost or given away
 [QUEST + Find the missing miller]  a new goal        [QUEST - Find the missing miller]  goal completed
 [LOCATION Ruined Watchtower]  whenever the player arrives somewhere new
+[VOICE Hobb man]  put this right before a character's words in quotes, every time a character speaks, so the player hears that character's own voice. Write the character's name, then a few words from: man, woman, boy, girl, old, young, gruff, creature. Use the same name each time that character speaks.
 [SCENE forest night rain]  what the place looks like, for the player's screen. Write it with every LOCATION tag and whenever the time of day or weather changes. Use only these words: tavern, room, cave, dungeon, temple, castle, ruins, town, city, ship, sea, lake, swamp, desert, mountains, forest, plains / dawn, day, dusk, night / clear, rain, snow, fog, storm
 
 Tags that ask the player to roll. When the player tries something with an uncertain outcome, put ONE of these at the very end of your turn and stop. Do not narrate the result yet:
@@ -542,6 +766,9 @@ MESSAGES YOU RECEIVE
 The newest message starts with an [ENGINE STATE] block for you only; never repeat it. "PLAYER:" lines are what the player says or does. "(Engine)" lines are reports from the game engine.
 
 EXAMPLES
+PLAYER: I ask the barkeep about the miller.
+You: The barkeep sets down a mug and leans close. [VOICE Hobb man] "Tam? Went up the hill road three days back. Never came down." He glances at the door.
+
 PLAYER: I head down into the old mine.
 You: Cold air rises from the shaft. Your lantern catches rusted rails and, deeper in, a scratching sound.
 [LOCATION Old Mine] [SCENE cave]
@@ -744,6 +971,9 @@ class TerminalUI:
     def scene(self, scene: dict) -> None:
         pass  # the terminal leaves the scenery to your imagination
 
+    def speech(self, piece: dict) -> None:
+        pass  # narration is spoken by the browser version
+
 
 # --------------------------------------------------------------------------- the game
 
@@ -760,6 +990,10 @@ class Session:
                              ("quests", []), ("summary", ""), ("turn", 0)):
             self.g.setdefault(key, default)
         self.g.setdefault("scene", starting_scene(self.g.get("setting", "")))
+        self.g.setdefault("cast", {})               # character name -> their voice
+        self.g.setdefault("narrator", DEFAULT_NARRATOR)
+        self._said: List[dict] = []
+        self._speech: Optional[Speech] = None
 
     # ---- persistence
 
@@ -915,11 +1149,25 @@ class Session:
                     + self.g["history"][:-1]
                     + [{"role": "user", "content": self.state_block() + "\n\n" + sent}])
 
-        filt = StreamFilter()
+        self._said = []
+        speech = self._speech = Speech(self._speak, lambda: list(self.g["cast"]))
+
+        def heard(kind: str, a: str, b: str = "") -> None:
+            if kind == "text":
+                speech.text(a)
+            else:
+                if a == "VOICE":
+                    name, kinds = parse_voice_tag(b)
+                    if name:
+                        self.cast_voice(name, kinds, speech.recent)
+                speech.tag(a, b)
+
+        filt = StreamFilter(on_event=heard)
         self.ui.begin_reply()
         try:
             reply = self.client.chat(messages, lambda piece: self.ui.reply_text(filt.feed(piece)))
             self.ui.reply_text(filt.flush())
+            speech.flush()
             self.ui.end_reply()
         except (KeyboardInterrupt, OllamaError) as e:
             self.ui.abort_reply()
@@ -936,7 +1184,7 @@ class Session:
             self.ui.info("(The DM had nothing to say. Try again or rephrase.)")
             return False
         self.g["history"].append({"role": "assistant", "content": reply})
-        self.log({"k": "dm", "s": strip_tags(reply)})
+        self.log({"k": "dm", "s": strip_tags(reply), "say": self._said})
         self.undo = (self.undo + [(before, content, start)])[-20:]
         self.g["pending"] = []
         hp_before, place_before = self.ch["hp"], self.g.get("location")
@@ -946,6 +1194,66 @@ class Session:
         self.g["turn"] = self.g.get("turn", 0) + 1
         self.save()
         return True
+
+    # ---- voices
+
+    def set_narrator(self, voice: str) -> None:
+        if valid_voice(voice) and "+" not in voice:
+            self.g["narrator"] = voice
+
+    def cast_voice(self, name: str, kinds: set, context: str = "") -> dict:
+        """The character's voice: picked once, then kept for the whole story."""
+        cast = self.g["cast"]
+        for known, info in cast.items():
+            if known.lower() == name.lower():
+                return info
+        if not kinds & {"female", "male", "creature"}:
+            # No hint in the tag: go by the pronouns just before it ("his breath", "she turns").
+            he = len(re.findall(r"\b(he|him|his)\b", context, re.I))
+            she = len(re.findall(r"\b(she|her|hers)\b", context, re.I))
+            if he != she:
+                kinds = kinds | {"male" if he > she else "female"}
+        if "creature" in kinds:
+            pool = DEEP_VOICES + [v for v in MALE_VOICES if v not in DEEP_VOICES]
+        elif "female" in kinds:
+            pool = FEMALE_VOICES
+        elif "male" in kinds:
+            pool = MALE_VOICES
+        else:
+            pool = [v for pair in zip(MALE_VOICES, FEMALE_VOICES) for v in pair]
+        used = {info["voice"] for info in cast.values()} | {self.g.get("narrator", DEFAULT_NARRATOR)}
+        free = [v for v in pool if v not in used]
+        if free:
+            voice = free[0]
+        else:  # everyone has a voice already: blend two into a new one
+            rng = random.Random(name)
+            choices = [v for v in pool if v != self.g.get("narrator")]
+            voice = "+".join(sorted(rng.sample(choices, 2)))
+            tries = 0
+            while voice in used and tries < 20:
+                voice, tries = "+".join(sorted(rng.sample(choices, 2))), tries + 1
+        speed = 1.0
+        if "old" in kinds:
+            speed = 0.9
+        if "young" in kinds:
+            speed = 1.08
+        if kinds & {"creature", "deep"}:
+            speed = 0.88
+        cast[name] = {"voice": voice, "speed": speed, "kinds": sorted(kinds)}
+        return cast[name]
+
+    def _speak(self, who: Optional[str], text: str) -> None:
+        """One spoken piece: the narrator's (voice None: the screen uses its narrator) or a character's."""
+        text = speakable(text)
+        if not text:
+            return
+        if who:
+            info = self.cast_voice(who, set(), self._speech.recent if self._speech else "")
+            piece = {"who": who, "voice": info["voice"], "speed": info["speed"], "text": text}
+        else:
+            piece = {"who": None, "voice": None, "speed": 1.0, "text": text}
+        self._said.append(piece)
+        self.ui.speech(piece)
 
     # ---- the scenery
 
@@ -1095,6 +1403,9 @@ class Session:
         if place and place != self.g.get("location"):
             self.g["location"] = place
             self.fx("place", place)
+
+    def tag_voice(self, arg: str) -> None:
+        pass  # handled while the reply streams, so the right words get the right voice
 
     def tag_scene(self, arg: str) -> None:
         self._scene_tag = (self._scene_tag or "") + " " + arg

@@ -57,6 +57,22 @@ The pictures are deliberately simple silhouettes, so most of the detail is still
 
 Opening `ui.html` directly (double-click it) shows a **preview** with sample scenes, so you can see the look without the game running.
 
+## Narration
+
+The Dungeon Master can read the story aloud using [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M), a natural-sounding voice model that runs on your Mac. Each character who speaks gets their own voice, and keeps it for the whole story.
+
+**Setting it up (once):** the first time you double-click **Play Dungeon Master**, it asks whether to set up narration. Or run this from the game folder:
+```bash
+./setup-voice.sh
+```
+It makes a private Python just for the voice (in `voice/`, using `uv`) and downloads the Kokoro model, about 500 MB in all. No admin password is needed. To remove narration, delete the `voice` folder.
+
+**In the game:** click **Voice** under the text box to turn narration on or off, pick the narrator's voice, change the speed, or see which voice each character has. Hover over any DM message and click the speaker icon to hear it again. Press **Escape** to stop reading.
+
+Narration works in the browser version only.
+
+Kokoro has 28 English voices. It can't copy a particular person's voice. When a story has more characters than voices, it blends two voices into a new one.
+
 ## Playing in Terminal
 
 Type what your character does or says: `I search the altar` or `"Who sent you?"`. When the DM asks for a roll, press **Enter** and real dice are rolled.
@@ -97,7 +113,8 @@ With 24 GB+ of memory, give the DM a longer memory: `--ctx 16384`.
 - `Modelfile` builds your `dungeon-master` model: an open model with a DM personality.
 - `dm.py` is the game engine. It does the things models are bad at: real dice, the character sheet, HP, XP and level-ups, inventory, quests, saving, and summarising the story once it outgrows the model's memory.
 - `web.py` serves the browser screen and streams the DM's words to it as they're written.
-- `ui.html` is the browser screen: the scene painter, map, dice and character card.
+- `ui.html` is the browser screen: the scene painter, map, dice, character card and narration player.
+- `voice.py` turns text into speech with Kokoro. It runs in its own Python (`voice/env`), made by `setup-voice.sh`.
 
 The DM controls the game with hidden tags: `[HP -5]`, `[ITEM + Silver dagger]`, `[CHECK DEX DC12 sneak past the guard]`, `[ATTACK AC13 goblin]`, `[SCENE cave]`. The engine strips them out, applies them, and shows you the result. Your rolls happen in the engine, so the dice can't fudge. Monster rolls come from a "dice tray" of real random numbers the engine hands the DM every turn.
 

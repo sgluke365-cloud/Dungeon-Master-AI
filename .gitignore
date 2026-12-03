@@ -4,3 +4,6 @@ saves/
 __pycache__/
 *.pyc
 .DS_Store
+
+# Narration: its own Python and the Kokoro model (hundreds of MB), set up by setup-voice.sh.
+voice/

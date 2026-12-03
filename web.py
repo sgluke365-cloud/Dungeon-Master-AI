@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 import threading
 import traceback
@@ -58,9 +59,92 @@ class StreamUI:
     def scene(self, scene: dict) -> None:
         self.send({"t": "scene", "scene": scene})
 
+    def speech(self, piece: dict) -> None:
+        self.send(dict(piece, t="say"))
+
 
 def quiet_ui() -> StreamUI:
     return StreamUI(lambda event: None)
+
+
+class VoiceWorker:
+    """Runs voice.py (Kokoro) in the narration Python made by setup-voice.sh, one line at a time."""
+
+    def __init__(self):
+        voice_dir = HERE / "voice"
+        self.python = voice_dir / "env" / "bin" / "python"
+        self.files = [voice_dir / "kokoro-v1.0.onnx", voice_dir / "voices-v1.0.bin"]
+        self.log = voice_dir / "voice.log"
+        self.proc: Optional[subprocess.Popen] = None
+        self.lock = threading.Lock()
+        self.error = ""
+
+    def installed(self) -> bool:
+        return self.python.exists() and all(f.exists() for f in self.files)
+
+    def status(self) -> dict:
+        if not self.installed():
+            return {"ready": False, "reason": "Narration isn't set up yet. To add it, run ./setup-voice.sh "
+                                              "in Terminal from the game folder (a one-time download of "
+                                              "about 500 MB)."}
+        return {"ready": not self.error, "reason": self.error}
+
+    def _start(self) -> None:
+        log = open(self.log, "ab")
+        self.proc = subprocess.Popen([str(self.python), str(HERE / "voice.py")], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=log, cwd=str(HERE))
+        log.close()
+        hello = json.loads(self.proc.stdout.readline() or b'{"ok": false, "error": "it stopped"}')
+        if not hello.get("ok"):
+            self.stop()
+            raise RuntimeError(hello.get("error", "Kokoro didn't start."))
+
+    def warm_up(self) -> None:
+        """Load Kokoro in the background so the first line is spoken quickly."""
+        if self.installed():
+            threading.Thread(target=self._warm, daemon=True).start()
+
+    def _warm(self) -> None:
+        try:
+            with self.lock:
+                if self.proc is None:
+                    self._start()
+        except Exception as e:
+            self.error = f"Narration couldn't start: {e}. Details are in voice/voice.log."
+
+    def speak(self, text: str, voice: str, speed: float) -> bytes:
+        if not self.installed():
+            raise RuntimeError(self.status()["reason"])
+        with self.lock:
+            for attempt in (1, 2):  # if the worker died, start it again once
+                try:
+                    if self.proc is None or self.proc.poll() is not None:
+                        self._start()
+                    req = json.dumps({"text": text, "voice": voice, "speed": speed}) + "\n"
+                    self.proc.stdin.write(req.encode("utf-8"))
+                    self.proc.stdin.flush()
+                    head = json.loads(self.proc.stdout.readline())
+                    if not head.get("ok"):
+                        raise ValueError(head.get("error", "Kokoro couldn't say that."))
+                    data = self.proc.stdout.read(head["bytes"])
+                    self.error = ""
+                    return data
+                except ValueError:
+                    raise
+                except Exception as e:
+                    self.stop()
+                    if attempt == 2:
+                        self.error = f"Narration stopped working: {e}. Details are in voice/voice.log."
+                        raise RuntimeError(self.error)
+        raise RuntimeError("Narration isn't available.")
+
+    def stop(self) -> None:
+        if self.proc is not None:
+            try:
+                self.proc.kill()
+            except OSError:
+                pass
+            self.proc = None
 
 
 class App:
@@ -70,6 +154,7 @@ class App:
         self.session: Optional[dm.Session] = None
         self.busy = threading.Lock()
         self.rolled: dict = {}  # class -> stats offered on the new-character screen
+        self.voice = VoiceWorker()
 
     # ---- information for the page
 
@@ -129,6 +214,7 @@ class App:
             "summary": g.get("summary", ""),
             "setting": g.get("setting", ""),
             "file": s.path.name,
+            "cast": {name: info["voice"] for name, info in s.g.get("cast", {}).items()},
         }
 
     # ---- starting and loading games
@@ -171,11 +257,13 @@ class App:
 
     # ---- a turn, streamed
 
-    def turn(self, action: str, text: str, send: Callable[[dict], None]) -> None:
+    def turn(self, action: str, text: str, send: Callable[[dict], None], narrator: str = "") -> None:
         s = self.session
         if s is None:
             send({"t": "error", "s": "No adventure is open."})
             return
+        if narrator:
+            s.set_narrator(narrator)  # so no character is given the narrator's voice
         s.ui = StreamUI(send)
         try:
             if action == "begin" and not s.g["history"]:
@@ -256,6 +344,8 @@ class Handler(BaseHTTPRequestHandler):
                 "classes": [{"name": n, "blurb": c["blurb"]} for n, c in dm.CLASSES.items()],
                 "settings": [label for label, _ in dm.SETTINGS],
                 "version": dm.__version__,
+                "voice": dict(app.voice.status(), default=dm.DEFAULT_NARRATOR,
+                              voices=[[v, dm.voice_label(v)] for v in sorted(dm.ALL_VOICES)]),
             })
         elif path == "/api/state":
             self._send_json({"state": app.view()})
@@ -275,6 +365,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/turn":
             return self._turn(body)
+        if path == "/api/speak":
+            return self._speak(body)  # runs alongside a turn, so speaking starts while the DM writes
         if not app.busy.acquire(blocking=False):
             return self._send_json({"error": "The DM is still speaking."}, 409)
         try:
@@ -309,6 +401,29 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             app.busy.release()
 
+    def _speak(self, body: dict) -> None:
+        text = dm.speakable(str(body.get("text", "")))[:1200]
+        voice = str(body.get("voice") or dm.DEFAULT_NARRATOR)
+        try:
+            speed = min(2.0, max(0.5, float(body.get("speed", 1.0))))
+        except (TypeError, ValueError):
+            speed = 1.0
+        if not text or not dm.valid_voice(voice):
+            return self._send_json({"error": "Nothing to say, or an unknown voice."}, 400)
+        try:
+            data = self.app.voice.speak(text, voice, speed)
+        except (RuntimeError, ValueError) as e:
+            return self._send_json({"error": str(e)}, 503)
+        self.send_response(200)
+        self.send_header("Content-Type", "audio/wav")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the page stopped wanting it (narration skipped)
+
     def _turn(self, body: dict) -> None:
         app = self.app
         if not app.busy.acquire(blocking=False):
@@ -330,13 +445,15 @@ class Handler(BaseHTTPRequestHandler):
                 except (BrokenPipeError, ConnectionResetError, OSError):
                     gone[0] = True
 
-            app.turn(str(body.get("action", "")), str(body.get("text", "")), send)
+            app.turn(str(body.get("action", "")), str(body.get("text", "")), send,
+                     str(body.get("narrator", "")))
         finally:
             app.busy.release()
 
 
 def serve(client: dm.Ollama, save_dir: Path, port: int = 8765, open_browser: bool = True) -> None:
     app = App(client, save_dir)
+    app.voice.warm_up()
     httpd = None
     for p in range(port, port + 20):
         try:
@@ -365,5 +482,6 @@ def serve(client: dm.Ollama, save_dir: Path, port: int = 8765, open_browser: boo
     finally:
         if app.session:
             app.session.save()
+        app.voice.stop()
         httpd.server_close()
         print(dm.paint("\n  Game saved. The lantern goes out.", dm.DIM))

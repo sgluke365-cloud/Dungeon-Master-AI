@@ -140,6 +140,43 @@ main{display:grid;grid-template-rows:clamp(230px,42vh,440px) minmax(0,1fr) auto;
 #tools .spacer{flex:1}
 #tools .status{font:500 12px var(--sans);color:var(--faint);align-self:center}
 
+/* ---------- narration ---------- */
+#bar{position:relative}
+#voicebtn{display:inline-flex;align-items:center;gap:6px}
+#voicebtn svg{width:15px;height:15px}
+#voicebtn.on{color:var(--soft)}
+#voicebtn.talking{color:var(--amber)}
+#voicebtn .eq{display:none;gap:2px;align-items:flex-end;height:11px}
+#voicebtn.talking .eq{display:inline-flex}
+#voicebtn .eq i{width:2px;background:currentColor;animation:eq .9s ease-in-out infinite}
+#voicebtn .eq i:nth-child(2){animation-delay:-.3s}#voicebtn .eq i:nth-child(3){animation-delay:-.6s}
+@keyframes eq{0%,100%{height:3px}50%{height:11px}}
+#voicepanel{position:absolute;left:max(32px,calc(50% - 360px));bottom:calc(100% - 4px);z-index:8;width:min(340px,calc(100% - 64px));padding:16px 18px;border-radius:14px;
+  background:rgba(22,19,16,.97);border:1px solid var(--line2);box-shadow:0 18px 50px rgba(0,0,0,.55);font:500 13px var(--sans);color:var(--soft)}
+#voicepanel[hidden]{display:none}
+#voicepanel h4{margin:0 0 12px;font:600 10.5px var(--sans);letter-spacing:.2em;text-transform:uppercase;color:var(--mute)}
+#voicepanel label{display:block;margin-top:12px;font:600 10.5px var(--sans);letter-spacing:.14em;text-transform:uppercase;color:var(--mute)}
+#voicepanel select{display:block;width:100%;margin-top:6px;padding:8px 10px;border-radius:8px;border:1px solid var(--line2);background:var(--panel);color:var(--text);font:500 13px var(--sans)}
+#voicepanel input[type=range]{width:100%;margin-top:8px;accent-color:#e4aa5a}
+#voicepanel .row2{display:flex;align-items:center;justify-content:space-between;gap:10px}
+#voicepanel .ghost{margin-top:14px}
+#vcast{margin-top:14px;max-height:120px;overflow:auto;font:500 12.5px var(--sans);color:var(--soft)}
+#vcast div{display:flex;justify-content:space-between;gap:10px;padding:3px 0;border-top:1px solid var(--line)}
+#vcast span{color:var(--mute)}
+#vreason{margin:10px 0 0;font:500 12.5px/1.45 var(--sans);color:#e7a58f}
+#vreason:empty{display:none}
+.switch{position:relative;width:38px;height:22px;border-radius:22px;border:1px solid var(--line2);background:rgba(255,255,255,.06);flex:none}
+.switch::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--mute);transition:transform .2s,background .2s}
+.switch[aria-checked=true]{background:rgba(228,170,90,.3);border-color:rgba(228,170,90,.6)}
+.switch[aria-checked=true]::after{transform:translateX(16px);background:var(--amber)}
+.dm{position:relative}
+.dm.speaking{color:#f4ecdb}
+.dm.speaking::before{content:"";position:absolute;left:-16px;top:6px;bottom:6px;width:2px;border-radius:2px;background:var(--amber);opacity:.7}
+.readaloud{position:absolute;right:-6px;top:-4px;opacity:0;transition:opacity .2s;background:none;border:0;padding:4px;color:var(--mute);border-radius:6px}
+.readaloud svg{width:16px;height:16px;display:block}
+.dm:hover .readaloud,.readaloud:focus{opacity:1}
+.readaloud:hover{color:var(--amber);background:rgba(255,255,255,.04)}
+
 /* ---------- sidebar ---------- */
 aside{overflow-y:auto;background:var(--panel);padding:22px 22px 40px}
 aside section{padding:18px 0;border-bottom:1px solid var(--line)}
@@ -252,6 +289,7 @@ textarea.field{resize:vertical;min-height:70px;font-size:15.5px;line-height:1.45
   main{height:100vh;border-right:0}
   aside{border-top:1px solid var(--line)}
   #log,#bar{padding-left:18px;padding-right:18px}
+  #voicepanel{left:18px;width:calc(100% - 36px)}
 }
 @media (prefers-reduced-motion:reduce){
   *{animation:none!important;transition:none!important}
@@ -290,11 +328,22 @@ textarea.field{resize:vertical;min-height:70px;font-size:15.5px;line-height:1.45
           <kbd>Enter</kbd>
         </button>
       </div>
+      <div id="voicepanel" hidden>
+        <div class="row2"><h4 style="margin:0">Narration</h4><button id="vtoggle" class="switch" type="button" role="switch" aria-checked="true" aria-label="Narration on or off"></button></div>
+        <label for="vnarrator">Narrator's voice</label>
+        <select id="vnarrator"></select>
+        <label for="vspeed">Speed <span id="vspeedout"></span></label>
+        <input type="range" id="vspeed" min="0.8" max="1.3" step="0.05" value="1">
+        <div class="row2"><button class="ghost" id="vtest" type="button">Hear the narrator</button><button class="ghost" id="vstop" type="button">Stop reading</button></div>
+        <div id="vcast"></div>
+        <p id="vreason"></p>
+      </div>
       <form id="say" autocomplete="off">
         <textarea id="input" rows="1" placeholder="What do you do?" aria-label="What do you do?"></textarea>
         <button id="send" type="submit" aria-label="Send">↵</button>
       </form>
       <div id="tools">
+        <button id="voicebtn" type="button" title="Narration" aria-expanded="false" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg><span id="voicelbl">Voice</span><span class="eq"><i></i><i></i><i></i></span></button>
         <button id="undo" type="button" title="Take back your last turn">↶ Undo</button>
         <button id="retry" type="button" title="Have the DM rewrite its last reply (same dice)">↻ Retry</button>
         <span class="spacer"></span>
@@ -1021,7 +1070,7 @@ function addNote(s, err) { const stick = nearBottom(); add(esc(s), "note" + (err
 function renderLog(log) {
   logEl().innerHTML = ""; fxRow = null;
   for (const e of log || []) {
-    if (e.k === "dm") add(md(e.s), "dm");
+    if (e.k === "dm") Voice.attach(add(md(e.s), "dm"), e.say);
     else if (e.k === "you") add(esc(e.s), "you");
     else if (e.k === "fx") addFx(e.kind, e.s);
     else if (e.k === "roll") addRoll(e);
@@ -1098,6 +1147,126 @@ function renderMap(trail, places, current) {
 }
 
 /* =====================================================================
+   Narration: the DM's words read aloud by Kokoro, a voice per character.
+   The server sends spoken pieces ("say") as the story streams; each is
+   turned into audio by /api/speak and played in order, two fetched ahead.
+   ===================================================================== */
+const Voice = {
+  ready: false, on: true, narrator: "af_heart", speed: 1, reason: "", labels: {},
+  queue: [], playing: null, audio: null, epoch: 0, who: "", warned: false,
+
+  setup(info) {
+    if (!info) return;
+    $("#voicebtn").hidden = false;
+    this.ready = !!info.ready; this.reason = info.reason || ""; this.narrator = info.default || this.narrator;
+    this.labels = Object.fromEntries(info.voices || []);
+    try { Object.assign(this, JSON.parse(localStorage.getItem("ldm.voice") || "{}")); } catch (e) {}
+    if (!this.labels[this.narrator]) this.narrator = info.default;
+    const sel = $("#vnarrator"), groups = { "American women": "af", "American men": "am", "British women": "bf", "British men": "bm" };
+    sel.innerHTML = Object.entries(groups).map(([g, p]) => `<optgroup label="${g}">` +
+      (info.voices || []).filter(([v]) => v.startsWith(p)).map(([v, l]) => `<option value="${v}">${esc(l.replace(/ \(.*/, ""))}${v === info.default ? " (default)" : ""}</option>`).join("") + "</optgroup>").join("");
+    sel.value = this.narrator; $("#vspeed").value = this.speed;
+    this.render();
+  },
+  save() { try { localStorage.setItem("ldm.voice", JSON.stringify({ on: this.on, narrator: this.narrator, speed: this.speed })); } catch (e) {} },
+  render() {
+    const btn = $("#voicebtn"), active = this.ready && this.on;
+    btn.classList.toggle("on", active); btn.classList.toggle("talking", !!this.playing);
+    $("#voicelbl").textContent = !this.ready ? "Voice (not set up)" : this.on ? "Voice" : "Voice off";
+    $("#vtoggle").setAttribute("aria-checked", String(active)); $("#vtoggle").disabled = !this.ready;
+    $("#vspeedout").textContent = "×" + Number(this.speed).toFixed(2).replace(/0$/, "");
+    ["#vnarrator", "#vspeed", "#vtest", "#vstop"].forEach(q => $(q).disabled = !this.ready);
+    $("#vreason").textContent = this.ready ? "" : this.reason;
+    const cast = Object.entries((STATE && STATE.cast) || {});
+    $("#vcast").innerHTML = cast.length ? `<h4 style="margin:0 0 6px">Voices in this story</h4>` +
+      cast.map(([n, v]) => `<div>${esc(n)}<span>${esc(v.split("+").map(x => (this.labels[x] || x).replace(/ \(.*/, "")).join(" + "))}</span></div>`).join("") : "";
+    if (!BUSY) $("#status").textContent = this.who;
+  },
+
+  attach(el, say) {  // a "read aloud" button on a finished DM message
+    if (!el || !say || !say.length) return;
+    el._say = say;
+    if (el.querySelector(".readaloud")) return;
+    const b = document.createElement("button");
+    b.className = "readaloud"; b.type = "button"; b.title = "Read aloud";
+    b.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6"/></svg>`;
+    b.onclick = () => { if (!this.ready) return this.explain(); this.stop(); el._say.forEach(seg => this.enqueue(seg, el, true)); };
+    el.appendChild(b);
+  },
+  explain() { toast(this.reason || "Narration isn't available."); },
+
+  enqueue(seg, el, force) {
+    if (!this.ready || (!this.on && !force) || MODE === "demo") return;
+    this.queue.push({ seg, el, ctl: null, p: null });
+    this.pump();
+  },
+  pump() {
+    this.queue.slice(0, 2).forEach(item => {
+      if (!item.p) { item.p = this.fetch(item); item.p.catch(() => {}); }  // a skipped piece is not an error
+    });
+    if (!this.playing && this.queue.length) this.playNext();
+  },
+  fetch(item) {
+    item.ctl = new AbortController();
+    const s = item.seg;
+    return fetch("/api/speak", { method: "POST", signal: item.ctl.signal, headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: s.text, voice: s.voice || this.narrator, speed: (s.speed || 1) * this.speed }) })
+      .then(async r => {
+        if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || "Narration failed."); }
+        return URL.createObjectURL(await r.blob());
+      });
+  },
+  async playNext() {
+    const item = this.queue[0], epoch = this.epoch;
+    this.playing = item;
+    if (item.el) item.el.classList.add("speaking");
+    let url = null;
+    try { url = await item.p; }
+    catch (e) { if (e.name !== "AbortError" && !this.warned) { this.warned = true; toast(e.message); } }
+    if (epoch !== this.epoch) { if (url) URL.revokeObjectURL(url); return; }
+    this.queue.shift();
+    if (!url) {
+      const next = this.queue[0];
+      if (item.el && (!next || next.el !== item.el)) item.el.classList.remove("speaking");
+      this.playing = null; return this.pump();
+    }
+    const a = this.audio = new Audio(url);
+    const done = () => {
+      URL.revokeObjectURL(url);
+      if (epoch !== this.epoch) return;
+      const next = this.queue[0];
+      if (item.el && (!next || next.el !== item.el)) item.el.classList.remove("speaking");
+      this.playing = null; this.audio = null; this.who = "";
+      this.render(); this.pump();
+    };
+    a.onended = done; a.onerror = done;
+    this.who = item.seg.who ? item.seg.who + " is speaking" : "";
+    this.render();
+    try { await a.play(); }
+    catch (e) { this.stop(); toast("Click anywhere on the page, then press the speaker on a message to hear it."); return; }
+    this.pump();  // fetch the next piece while this one plays
+  },
+  stop() {
+    this.epoch++;
+    this.queue.forEach(item => item.ctl && item.ctl.abort());
+    this.queue = [];
+    if (this.audio) { this.audio.pause(); this.audio = null; }
+    if (this.playing && this.playing.el) this.playing.el.classList.remove("speaking");
+    document.querySelectorAll(".dm.speaking").forEach(el => el.classList.remove("speaking"));
+    this.playing = null; this.who = "";
+    if ($("#voicebtn")) this.render();
+  },
+};
+$("#voicebtn").onclick = e => { e.stopPropagation(); const p = $("#voicepanel"); p.hidden = !p.hidden; $("#voicebtn").setAttribute("aria-expanded", String(!p.hidden)); Voice.render(); };
+$("#voicepanel").onclick = e => e.stopPropagation();
+document.addEventListener("click", () => { $("#voicepanel").hidden = true; $("#voicebtn").setAttribute("aria-expanded", "false"); });
+$("#vtoggle").onclick = () => { if (!Voice.ready) return; Voice.on = !Voice.on; if (!Voice.on) Voice.stop(); Voice.save(); Voice.render(); };
+$("#vnarrator").onchange = e => { Voice.narrator = e.target.value; Voice.save(); Voice.stop(); Voice.enqueue({ who: null, voice: null, speed: 1, text: "I'll be your narrator. Shall we begin?" }, null, true); };
+$("#vspeed").oninput = e => { Voice.speed = +e.target.value; Voice.save(); Voice.render(); };
+$("#vtest").onclick = () => { Voice.stop(); Voice.enqueue({ who: null, voice: null, speed: 1, text: "The lantern flickers, and somewhere below, a door creaks open." }, null, true); };
+$("#vstop").onclick = () => Voice.stop();
+
+/* =====================================================================
    The game screen
    ===================================================================== */
 let STATE = null, BUSY = false, MODE = "live", HELLO = null;
@@ -1105,7 +1274,7 @@ let STATE = null, BUSY = false, MODE = "live", HELLO = null;
 function setBusy(b) {
   BUSY = b;
   $("#input").disabled = b; $("#send").disabled = b; $("#rollbtn").disabled = b;
-  $("#status").textContent = b ? "The DM is speaking…" : "";
+  $("#status").textContent = b ? "The DM is speaking…" : (Voice.who || "");
   $("#undo").disabled = b || !(STATE && STATE.can_undo) || MODE === "demo";
   $("#retry").disabled = b || !(STATE && STATE.can_undo) || MODE === "demo";
   if (!b) $("#input").focus();
@@ -1118,6 +1287,7 @@ function renderInput(st) {
 }
 function renderState(st, full) {
   STATE = st;
+  Voice.render();
   renderSide(st); renderInput(st);
   setScene(st.scene, st.location);
   if (full) renderLog(st.log);
@@ -1137,10 +1307,11 @@ function paintLive() { liveFrame = 0; if (!live) return; const stick = nearBotto
 async function handle(ev) {
   switch (ev.t) {
     case "roll": await diceShow(ev); addRoll(ev); break;
-    case "begin": liveRaw = ""; live = add("<p></p>", "dm live"); scrollDown(true); break;
+    case "begin": liveRaw = ""; live = add("<p></p>", "dm live"); live._say = []; scrollDown(true); break;
+    case "say": if (live) live._say.push(ev); Voice.enqueue(ev, live); break;
     case "text": liveRaw += ev.s; if (!liveFrame) liveFrame = requestAnimationFrame(paintLive); break;
-    case "end": cancelAnimationFrame(liveFrame); paintLive(); if (live) { live.classList.remove("live"); if (!liveRaw.trim()) live.remove(); } live = null; break;
-    case "abort": if (live) live.remove(); live = null; break;
+    case "end": cancelAnimationFrame(liveFrame); paintLive(); if (live) { live.classList.remove("live"); if (!liveRaw.trim()) live.remove(); else Voice.attach(live, live._say); } live = null; break;
+    case "abort": Voice.stop(); if (live) live.remove(); live = null; break;
     case "fx": addFx(ev.kind, ev.s); break;
     case "info": addNote(ev.s); break;
     case "error": addNote(ev.s, true); toast(ev.s); break;
@@ -1151,9 +1322,10 @@ async function handle(ev) {
 async function turn(action, text = "") {
   if (BUSY) return;
   if (MODE === "demo") return demoTurn(action, text);
+  Voice.stop();  // a new action interrupts the reading
   setBusy(true);
   try {
-    const r = await fetch("/api/turn", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, text }) });
+    const r = await fetch("/api/turn", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, text, narrator: Voice.narrator }) });
     if (!r.ok) { const d = await r.json().catch(() => ({})); toast(d.error || "The DM couldn't answer."); return; }
     const reader = r.body.getReader(), dec = new TextDecoder(); let buf = "", chain = Promise.resolve();
     for (;;) {
@@ -1287,7 +1459,7 @@ function startDemo() {
   const bar = $("#demo"); bar.hidden = false;
   bar.innerHTML = `<span class="lbl">Preview</span>` + DEMO.map((d, i) => `<button data-i="${i}">${esc(d[1].terrain)}</button>`).join("");
   bar.querySelectorAll("button").forEach(b => b.onclick = () => demoGo(+b.dataset.i, true));
-  $("#leave").hidden = true; $("#quit").hidden = true;
+  $("#leave").hidden = true; $("#quit").hidden = true; $("#voicebtn").hidden = true;
   const want = +(new URLSearchParams(location.hash.slice(1)).get("scene") || 0);
   demoGo(Math.max(0, Math.min(DEMO.length - 1, want)), false);
   addNote("This is a preview. To play for real, run  python3 dm.py --web  on your Mac. Type anything to wander to the next place, or pick a scene above.");
@@ -1324,11 +1496,17 @@ async function demoTurn(action, text) {
 async function boot() {
   if (!location.protocol.startsWith("http")) return startDemo();
   try { HELLO = await api("/api/hello"); } catch (e) { return startDemo(); }
+  Voice.setup(HELLO.voice);
   if (HELLO.state) { $("#title").hidden = true; enterGame(HELLO.state); }
   else { showTitle("home"); renderHome(); }
 }
 Weather.init();
 $("#say").addEventListener("submit", e => { e.preventDefault(); submit(); });
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape") return;
+  Voice.stop(); $("#voicepanel").hidden = true; $("#voicebtn").setAttribute("aria-expanded", "false");
+  if (!BUSY && !$("#input").disabled) $("#input").focus();
+});
 $("#input").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); } });
 $("#input").addEventListener("input", autosize);
 $("#rollbtn").onclick = () => turn("roll");
