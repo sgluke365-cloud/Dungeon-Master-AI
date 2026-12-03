@@ -45,8 +45,9 @@ git config user.email >/dev/null || WHO+=(-c user.email="local-dm@localhost")
 git add -A
 MESSAGE="Release $TAG"$'\n\n'"$NOTES"
 [[ -n "${RELEASE_TRAILERS:-}" ]] && MESSAGE+=$'\n\n'"$RELEASE_TRAILERS"
-git "${WHO[@]}" commit -q --allow-empty -m "$MESSAGE"
-git "${WHO[@]}" tag -a "$TAG" -m "Local Dungeon Master $VERSION"
+# ${WHO[@]+...} keeps the bash that ships with macOS (3.2) happy when WHO is empty.
+git ${WHO[@]+"${WHO[@]}"} commit -q --allow-empty -m "$MESSAGE"
+git ${WHO[@]+"${WHO[@]}"} tag -a "$TAG" -m "Local Dungeon Master $VERSION"
 
 ZIP="$(dirname "$GAME_DIR")/local-dungeon-master-$TAG.zip"
 rm -f "$ZIP"

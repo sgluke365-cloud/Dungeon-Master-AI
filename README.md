@@ -16,17 +16,29 @@ You can play it two ways:
    ./setup.sh
    ```
    This checks how much memory your Mac has, downloads a suitable model (about 3 to 18 GB), and builds the `dungeon-master` model.
-3. Play:
+3. Play: double-click **Play Dungeon Master** in this folder. It opens the game in your browser.
+
+   Or from Terminal:
    ```bash
    python3 dm.py --web     # in your browser
    python3 dm.py           # in Terminal
    ```
 
+## Double-click to play
+
+**Play Dungeon Master** (`Play Dungeon Master.command`) does everything for you. It starts Ollama if it isn't running, builds the AI model the first time (it asks first, because that's a big download), and opens the game in your browser. A small Terminal window opens alongside to show what's happening. Leave it open while you play.
+
+To stop, click **Quit** in the game. Closing the Terminal window also stops it, and the game saves after every turn either way.
+
+**The first time only**, macOS blocks it because it came from a download. Click **Done**, then open **System Settings → Privacy & Security**, scroll down to Security, click **Open Anyway** next to "Play Dungeon Master", and enter your login password. After that it opens with a double-click.
+
+For a shortcut, hold **Option+Command** and drag the file to your Desktop. That makes an alias you can double-click from there.
+
 Needs Python 3.9+ (already on your Mac if you have the Xcode Command Line Tools). No `pip install` needed.
 
 ## Playing in the browser
 
-`python3 dm.py --web` starts a small server and opens http://127.0.0.1:8765 in your browser. Only your Mac can open it. Leave the Terminal window open while you play, and press **Ctrl+C** there to stop.
+Double-click **Play Dungeon Master**, or run `python3 dm.py --web`. Either starts a small server and opens http://127.0.0.1:8765 in your browser. Only your Mac can open it. Leave the Terminal window open while you play. To stop, click **Quit**, or press **Ctrl+C** in Terminal.
 
 - Type what your character does and press **Enter**.
 - When the DM calls for a roll, a **Roll the dice** bar appears. Press **Enter** or click it.

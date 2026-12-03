@@ -200,6 +200,7 @@ class App:
 class Handler(BaseHTTPRequestHandler):
     app: App = None  # set by serve()
     port: int = 0
+    httpd = None     # the server, so Quit can stop it
     server_version = "LocalDM/1.0"
 
     def log_message(self, *args) -> None:
@@ -290,6 +291,12 @@ class Handler(BaseHTTPRequestHandler):
                     self._send_json({"error": "Nothing to undo."}, 400)
                 else:
                     self._send_json({"state": app.view()})
+            elif path == "/api/quit":
+                # Save, answer the page, then stop the server (Play Dungeon Master.command then exits).
+                if app.session:
+                    app.session.save()
+                self._send_json({"ok": True})
+                threading.Thread(target=self.httpd.shutdown, daemon=True).start()
             elif path == "/api/leave":
                 if app.session:
                     app.session.save()
@@ -343,11 +350,12 @@ def serve(client: dm.Ollama, save_dir: Path, port: int = 8765, open_browser: boo
     httpd.daemon_threads = True
     Handler.app = app
     Handler.port = httpd.server_address[1]
+    Handler.httpd = httpd
     url = f"http://127.0.0.1:{Handler.port}/"
     print(dm.paint("\n  ⚔  LOCAL DUNGEON MASTER  ⚔", dm.BOLD, dm.MAGENTA)
           + dm.paint(f"  v{dm.__version__}", dm.DIM))
     print(f"  Your game is at  {dm.paint(url, dm.CYAN, dm.BOLD)}")
-    print(dm.paint("  Only this computer can open it. Press Ctrl+C here to stop.", dm.DIM))
+    print(dm.paint("  Only this computer can open it. To stop, click Quit in the game or press Ctrl+C here.", dm.DIM))
     if open_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:

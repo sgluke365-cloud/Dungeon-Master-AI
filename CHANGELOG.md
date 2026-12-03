@@ -6,6 +6,15 @@ Versions are MAJOR.MINOR.PATCH. PATCH is for bug fixes and small tweaks. MINOR a
 
 To see which version you have, run `python3 dm.py --version`.
 
+## [1.3.0] - 2026-12-04
+
+### Added
+- `Play Dungeon Master.command`: double-click it to play, no typing in Terminal. It starts Ollama if needed, builds the AI model the first time, and opens the game in your browser. If the game is already running, it just opens it.
+- Quit button, in the game and on the title screen. It saves and closes the game.
+
+### Fixed
+- `release.sh` now works with the bash that comes with macOS.
+
 ## [1.2.0] - 2026-11-29
 
 ### Added
