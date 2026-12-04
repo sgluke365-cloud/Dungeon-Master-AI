@@ -18,10 +18,11 @@ from __future__ import annotations
 
 # The version of the game. Raise it on every update and add a CHANGELOG.md entry
 # (MAJOR.MINOR.PATCH: fixes -> patch, new features -> minor, breaking changes -> major).
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 
 import argparse
 import copy
+import difflib
 import json
 import os
 import random
@@ -723,6 +724,42 @@ class Speech:
         return first_hit(after[:90], last=False) or first_hit(sentences[-1] if sentences else "", last=True)
 
 
+# --------------------------------------------------------------------------- listening
+
+NAME_WORD = re.compile(r"[A-Za-z][A-Za-z'\-]{2,}")
+
+
+def fix_names(text: str, names: List[str]) -> str:
+    """Speech recognition mishears made-up names ("Cobb" for "Hobb"). Put the story's own names back.
+
+    Only capitalized words are touched, and not the first word of a sentence (unless a comma
+    follows, as in "Hobb, where's the mill?"), so ordinary words like "Mark the map" stay as they are."""
+    vocab = {}
+    for name in names:
+        for w in NAME_WORD.findall(name or ""):
+            if w[0].isupper() and w.lower() not in {"the", "and", "old", "you", "your"}:
+                vocab.setdefault(w.lower(), w)
+    if not vocab:
+        return text
+
+    def fix(m: "re.Match") -> str:
+        word = m.group(0)
+        if not word[0].isupper():
+            return word            # "the old mill" stays lowercase even with a place called Mill Gate
+        if word.lower() in vocab:
+            return vocab[word.lower()]
+        before = text[:m.start()].rstrip()
+        starts_sentence = not before or before[-1] in ".!?\"“"
+        if starts_sentence and not text[m.end():].startswith(","):
+            return word
+        best = difflib.get_close_matches(word.lower(), list(vocab), n=1, cutoff=0.75)
+        if best and abs(len(best[0]) - len(word)) <= 1:
+            return vocab[best[0]]
+        return word
+
+    return NAME_WORD.sub(fix, text)
+
+
 # --------------------------------------------------------------------------- prompts
 
 DM_PERSONA = """You are the Dungeon Master, running a solo tabletop fantasy roleplaying game for one player.
@@ -1254,6 +1291,17 @@ class Session:
             piece = {"who": None, "voice": None, "speed": 1.0, "text": text}
         self._said.append(piece)
         self.ui.speech(piece)
+
+    def known_names(self) -> List[str]:
+        """Names a player might say: characters, places, and names the DM used lately."""
+        names = list(self.g.get("cast", {})) + list(self.g.get("places", {})) + [self.ch["name"]]
+        if self.g.get("location"):
+            names.append(self.g["location"])
+        for entry in self.g.get("log", [])[-8:]:
+            if entry.get("k") == "dm":
+                # capitalized words in the middle of a sentence are almost always names
+                names += re.findall(r"(?<=[a-z,;] )[A-Z][a-z]{2,}(?: [A-Z][a-z]{2,})*", entry.get("s", ""))
+        return names
 
     # ---- the scenery
 

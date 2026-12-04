@@ -18,7 +18,7 @@ import webbrowser
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, List, Optional, Tuple
 
 import dm
 
@@ -67,40 +67,45 @@ def quiet_ui() -> StreamUI:
     return StreamUI(lambda event: None)
 
 
-class VoiceWorker:
-    """Runs voice.py (Kokoro) in the narration Python made by setup-voice.sh, one line at a time."""
+class Worker:
+    """Runs a helper script (voice.py or listen.py) in the voice Python made by setup-voice.sh.
+
+    One request at a time: a JSON line, optionally followed by bytes; the reply is a JSON line,
+    followed by bytes when it says {"bytes": N}."""
+
+    script = ""
+    files: List[str] = []
+    what = ""
 
     def __init__(self):
-        voice_dir = HERE / "voice"
-        self.python = voice_dir / "env" / "bin" / "python"
-        self.files = [voice_dir / "kokoro-v1.0.onnx", voice_dir / "voices-v1.0.bin"]
-        self.log = voice_dir / "voice.log"
+        self.voice_dir = HERE / "voice"
+        self.python = self.voice_dir / "env" / "bin" / "python"
+        self.log = self.voice_dir / f"{Path(self.script).stem}.log"
         self.proc: Optional[subprocess.Popen] = None
         self.lock = threading.Lock()
         self.error = ""
 
     def installed(self) -> bool:
-        return self.python.exists() and all(f.exists() for f in self.files)
+        return self.python.exists() and all((self.voice_dir / f).exists() for f in self.files)
 
     def status(self) -> dict:
         if not self.installed():
-            return {"ready": False, "reason": "Narration isn't set up yet. To add it, run ./setup-voice.sh "
-                                              "in Terminal from the game folder (a one-time download of "
-                                              "about 500 MB)."}
+            return {"ready": False, "reason": f"{self.what} isn't set up yet. To add it, run "
+                                              f"./setup-voice.sh {self.what.lower()} in Terminal from the game folder."}
         return {"ready": not self.error, "reason": self.error}
 
     def _start(self) -> None:
         log = open(self.log, "ab")
-        self.proc = subprocess.Popen([str(self.python), str(HERE / "voice.py")], stdin=subprocess.PIPE,
+        self.proc = subprocess.Popen([str(self.python), str(HERE / self.script)], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=log, cwd=str(HERE))
         log.close()
         hello = json.loads(self.proc.stdout.readline() or b'{"ok": false, "error": "it stopped"}')
         if not hello.get("ok"):
             self.stop()
-            raise RuntimeError(hello.get("error", "Kokoro didn't start."))
+            raise RuntimeError(hello.get("error", "it didn't start"))
 
     def warm_up(self) -> None:
-        """Load Kokoro in the background so the first line is spoken quickly."""
+        """Load the model in the background so the first request is quick."""
         if self.installed():
             threading.Thread(target=self._warm, daemon=True).start()
 
@@ -110,9 +115,9 @@ class VoiceWorker:
                 if self.proc is None:
                     self._start()
         except Exception as e:
-            self.error = f"Narration couldn't start: {e}. Details are in voice/voice.log."
+            self.error = f"{self.what} couldn't start: {e}. Details are in voice/{self.log.name}."
 
-    def speak(self, text: str, voice: str, speed: float) -> bytes:
+    def call(self, request: dict, payload: bytes = b"") -> Tuple[dict, bytes]:
         if not self.installed():
             raise RuntimeError(self.status()["reason"])
         with self.lock:
@@ -120,23 +125,24 @@ class VoiceWorker:
                 try:
                     if self.proc is None or self.proc.poll() is not None:
                         self._start()
-                    req = json.dumps({"text": text, "voice": voice, "speed": speed}) + "\n"
-                    self.proc.stdin.write(req.encode("utf-8"))
+                    if payload:
+                        request = dict(request, bytes=len(payload))
+                    self.proc.stdin.write((json.dumps(request) + "\n").encode("utf-8") + payload)
                     self.proc.stdin.flush()
                     head = json.loads(self.proc.stdout.readline())
                     if not head.get("ok"):
-                        raise ValueError(head.get("error", "Kokoro couldn't say that."))
-                    data = self.proc.stdout.read(head["bytes"])
+                        raise ValueError(head.get("error", "that didn't work"))
+                    data = self.proc.stdout.read(head["bytes"]) if "bytes" in head else b""
                     self.error = ""
-                    return data
+                    return head, data
                 except ValueError:
                     raise
                 except Exception as e:
                     self.stop()
                     if attempt == 2:
-                        self.error = f"Narration stopped working: {e}. Details are in voice/voice.log."
+                        self.error = f"{self.what} stopped working: {e}. Details are in voice/{self.log.name}."
                         raise RuntimeError(self.error)
-        raise RuntimeError("Narration isn't available.")
+        raise RuntimeError(f"{self.what} isn't available.")
 
     def stop(self) -> None:
         if self.proc is not None:
@@ -147,6 +153,27 @@ class VoiceWorker:
             self.proc = None
 
 
+class VoiceWorker(Worker):
+    """Narration: text to speech with Kokoro (voice.py)."""
+    script = "voice.py"
+    files = ["kokoro-v1.0.onnx", "voices-v1.0.bin"]
+    what = "Narration"
+
+    def speak(self, text: str, voice: str, speed: float) -> bytes:
+        return self.call({"text": text, "voice": voice, "speed": speed})[1]
+
+
+class EarsWorker(Worker):
+    """Listening: the player's speech to text with Parakeet (listen.py)."""
+    script = "listen.py"
+    files = ["ears/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/" + f
+             for f in ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")]
+    what = "Listening"
+
+    def hear(self, wav: bytes) -> str:
+        return self.call({}, wav)[0].get("text", "")
+
+
 class App:
     def __init__(self, client: dm.Ollama, save_dir: Path):
         self.client = client
@@ -155,6 +182,7 @@ class App:
         self.busy = threading.Lock()
         self.rolled: dict = {}  # class -> stats offered on the new-character screen
         self.voice = VoiceWorker()
+        self.ears = EarsWorker()
 
     # ---- information for the page
 
@@ -346,6 +374,7 @@ class Handler(BaseHTTPRequestHandler):
                 "version": dm.__version__,
                 "voice": dict(app.voice.status(), default=dm.DEFAULT_NARRATOR,
                               voices=[[v, dm.voice_label(v)] for v in sorted(dm.ALL_VOICES)]),
+                "ears": app.ears.status(),
             })
         elif path == "/api/state":
             self._send_json({"state": app.view()})
@@ -353,11 +382,13 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"error": "Not found."}, 404)
 
     def do_POST(self) -> None:
-        if not self._same_machine() or \
-                "application/json" not in (self.headers.get("Content-Type") or ""):
+        path = self.path.split("?")[0]
+        kind = self.headers.get("Content-Type") or ""
+        if path == "/api/listen" and self._same_machine() and kind.startswith("audio/wav"):
+            return self._listen()
+        if not self._same_machine() or "application/json" not in kind:
             return self._send_json({"error": "Not allowed."}, 403)
         app = self.app
-        path = self.path.split("?")[0]
         try:
             body = self._body()
         except ValueError as e:
@@ -400,6 +431,20 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"error": str(e) or "That didn't work."}, 400)
         finally:
             app.busy.release()
+
+    def _listen(self) -> None:
+        """The player's recorded words (a WAV from the page) -> text, with the story's names fixed."""
+        length = int(self.headers.get("Content-Length") or 0)
+        if not 44 < length <= 4_000_000:  # up to about two minutes at 16 kHz
+            return self._send_json({"error": "That recording is empty or too long."}, 400)
+        wav = self.rfile.read(length)
+        try:
+            heard = self.app.ears.hear(wav)
+        except (RuntimeError, ValueError) as e:
+            return self._send_json({"error": str(e)}, 503)
+        s = self.app.session
+        text = dm.fix_names(heard, s.known_names()) if s and heard else heard
+        self._send_json({"text": text, "heard": heard})
 
     def _speak(self, body: dict) -> None:
         text = dm.speakable(str(body.get("text", "")))[:1200]
@@ -454,6 +499,7 @@ class Handler(BaseHTTPRequestHandler):
 def serve(client: dm.Ollama, save_dir: Path, port: int = 8765, open_browser: bool = True) -> None:
     app = App(client, save_dir)
     app.voice.warm_up()
+    app.ears.warm_up()
     httpd = None
     for p in range(port, port + 20):
         try:
@@ -483,5 +529,6 @@ def serve(client: dm.Ollama, save_dir: Path, port: int = 8765, open_browser: boo
         if app.session:
             app.session.save()
         app.voice.stop()
+        app.ears.stop()
         httpd.server_close()
         print(dm.paint("\n  Game saved. The lantern goes out.", dm.DIM))

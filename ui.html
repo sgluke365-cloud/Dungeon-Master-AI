@@ -177,6 +177,20 @@ main{display:grid;grid-template-rows:clamp(230px,42vh,440px) minmax(0,1fr) auto;
 .dm:hover .readaloud,.readaloud:focus{opacity:1}
 .readaloud:hover{color:var(--amber);background:rgba(255,255,255,.04)}
 
+/* ---------- microphone ---------- */
+#mic{position:relative;width:48px;height:48px;border-radius:12px;border:1px solid var(--line2);background:var(--panel2);color:var(--soft);flex:none}
+#mic[hidden]{display:none}
+#mic svg{width:20px;height:20px;display:block;margin:auto;position:relative;z-index:1}
+#mic:hover:not(:disabled){border-color:var(--amber);color:var(--amber)}
+#mic:disabled{opacity:.4;cursor:default}
+#mic.off{opacity:.55}
+#mic::before{content:"";position:absolute;inset:-1px;border-radius:12px;border:2px solid var(--amber);opacity:0;transform:scale(calc(1 + var(--lvl, 0) * .35));transition:transform .08s linear,opacity .2s}
+#mic.listening{color:#fff;border-color:var(--amber);background:radial-gradient(circle,rgba(228,170,90,.45),rgba(207,106,61,.25))}
+#mic.listening::before{opacity:calc(.25 + var(--lvl, 0) * .75)}
+#mic.thinking svg{animation:think 1s ease-in-out infinite}
+@keyframes think{50%{opacity:.3}}
+#mic.hands::after{content:"";position:absolute;right:5px;top:5px;width:6px;height:6px;border-radius:50%;background:var(--moss)}
+
 /* ---------- sidebar ---------- */
 aside{overflow-y:auto;background:var(--panel);padding:22px 22px 40px}
 aside section{padding:18px 0;border-bottom:1px solid var(--line)}
@@ -337,9 +351,16 @@ textarea.field{resize:vertical;min-height:70px;font-size:15.5px;line-height:1.45
         <div class="row2"><button class="ghost" id="vtest" type="button">Hear the narrator</button><button class="ghost" id="vstop" type="button">Stop reading</button></div>
         <div id="vcast"></div>
         <p id="vreason"></p>
+        <div id="earsopts" hidden>
+          <h4 style="margin:16px 0 10px;padding-top:14px;border-top:1px solid var(--line)">Listening</h4>
+          <div class="row2"><span>Hands-free: listen when it's my turn</span><button id="vhands" class="switch" type="button" role="switch" aria-checked="false" aria-label="Hands-free listening"></button></div>
+          <div class="row2" style="margin-top:10px"><span>Send what I say right away</span><button id="vauto" class="switch" type="button" role="switch" aria-checked="true" aria-label="Send what I say right away"></button></div>
+          <p id="earsreason" style="margin:10px 0 0;font:500 12.5px/1.45 var(--sans);color:#e7a58f"></p>
+        </div>
       </div>
       <form id="say" autocomplete="off">
         <textarea id="input" rows="1" placeholder="What do you do?" aria-label="What do you do?"></textarea>
+        <button id="mic" type="button" aria-label="Speak your action" title="Click, then say what you do" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg></button>
         <button id="send" type="submit" aria-label="Send">↵</button>
       </form>
       <div id="tools">
@@ -1196,6 +1217,7 @@ const Voice = {
   explain() { toast(this.reason || "Narration isn't available."); },
 
   enqueue(seg, el, force) {
+    if (force && Mic.state === "listening") Mic.cancel();  // reading aloud on request: stop listening first
     if (!this.ready || (!this.on && !force) || MODE === "demo") return;
     this.queue.push({ seg, el, ctl: null, p: null });
     this.pump();
@@ -1238,6 +1260,7 @@ const Voice = {
       if (item.el && (!next || next.el !== item.el)) item.el.classList.remove("speaking");
       this.playing = null; this.audio = null; this.who = "";
       this.render(); this.pump();
+      if (!this.playing && !this.queue.length) Mic.maybeAuto();
     };
     a.onended = done; a.onerror = done;
     this.who = item.seg.who ? item.seg.who + " is speaking" : "";
@@ -1267,6 +1290,185 @@ $("#vtest").onclick = () => { Voice.stop(); Voice.enqueue({ who: null, voice: nu
 $("#vstop").onclick = () => Voice.stop();
 
 /* =====================================================================
+   Listening: the player speaks instead of typing. The microphone is
+   recorded in the page, the recording stops by itself when you pause,
+   and the words are worked out on this computer (/api/listen).
+   ===================================================================== */
+const GRABBER = `class Grab extends AudioWorkletProcessor {
+  process(inputs) { const ch = inputs[0] && inputs[0][0]; if (ch) this.port.postMessage(ch.slice(0)); return true; }
+}
+registerProcessor("grab", Grab);`;
+
+const Mic = {
+  ready: false, reason: "", hands: false, autoSend: true, state: "idle",
+  stream: null, ctx: null, nodes: [], epoch: 0,
+
+  setup(info) {
+    if (!info) return;
+    $("#mic").hidden = false; $("#earsopts").hidden = false;
+    this.ready = !!info.ready && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+    this.reason = !(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)
+      ? "This browser can't use the microphone here." : (info.reason || "");
+    try { const saved = JSON.parse(localStorage.getItem("ldm.mic") || "{}"); this.hands = !!saved.hands; this.autoSend = saved.autoSend !== false; } catch (e) {}
+    this.render();
+  },
+  save() { try { localStorage.setItem("ldm.mic", JSON.stringify({ hands: this.hands, autoSend: this.autoSend })); } catch (e) {} },
+  render() {
+    const b = $("#mic");
+    b.classList.toggle("listening", this.state === "listening");
+    b.classList.toggle("thinking", this.state === "thinking");
+    b.classList.toggle("hands", this.ready && this.hands);
+    b.classList.toggle("off", !this.ready);
+    b.disabled = BUSY && this.state === "idle";
+    b.title = !this.ready ? (this.reason || "Listening isn't available") : this.state === "listening" ? "Listening… click to stop" : "Click, then say what you do";
+    $("#vhands").setAttribute("aria-checked", String(this.ready && this.hands)); $("#vhands").disabled = !this.ready;
+    $("#vauto").setAttribute("aria-checked", String(this.autoSend)); $("#vauto").disabled = !this.ready;
+    $("#earsreason").textContent = this.ready ? "" : this.reason;
+    if (!BUSY) $("#status").textContent = this.state === "listening" ? "Listening…" : this.state === "thinking" ? "Writing down what you said…" : (Voice.who || "");
+  },
+
+  click() {
+    if (!this.ready) return toast(this.reason || "Listening isn't available.");
+    if (this.state === "listening") return this.finish(true);   // stop now and use what was said
+    if (this.state === "idle") this.start(false);
+  },
+
+  // Hands-free: when the DM has finished (and finished reading), start listening on its own.
+  maybeAuto() {
+    if (!this.hands || !this.ready || this.state !== "idle" || MODE === "demo") return;
+    clearTimeout(this._auto);
+    this._auto = setTimeout(() => {
+      const myTurn = STATE && !BUSY && $("#title").hidden && !Voice.playing && !Voice.queue.length && !$("#input").value.trim();
+      if (this.hands && this.state === "idle" && myTurn && document.visibilityState === "visible") this.start(true);
+    }, 600);
+  },
+
+  async start(auto) {
+    if (BUSY || this.state !== "idle") return;
+    Voice.stop();
+    const epoch = ++this.epoch;
+    this.state = "listening"; this.auto = auto; this.render();
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    } catch (e) {
+      this.state = "idle"; this.render();
+      if (auto) { this.hands = false; this.save(); this.render(); }
+      const why = e && e.name === "NotAllowedError"
+        ? "The browser isn't allowed to use the microphone. Allow it for this page in the browser (click the icon by the address), and for your browser in System Settings → Privacy & Security → Microphone."
+        : e && e.name === "NotFoundError" ? "No microphone found." : "Couldn't start the microphone: " + (e && e.message || e);
+      return toast(why);
+    }
+    if (epoch !== this.epoch) return this.release();
+    const ctx = this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    if (ctx.state === "suspended") { try { await ctx.resume(); } catch (e) {} }
+    const src = ctx.createMediaStreamSource(this.stream), mute = ctx.createGain();
+    mute.gain.value = 0; mute.connect(ctx.destination);
+    const take = f => this.feed(f);
+    try {
+      const url = URL.createObjectURL(new Blob([GRABBER], { type: "application/javascript" }));
+      await ctx.audioWorklet.addModule(url); URL.revokeObjectURL(url);
+      const node = new AudioWorkletNode(ctx, "grab"); node.port.onmessage = e => take(e.data);
+      src.connect(node); node.connect(mute); this.nodes = [src, node, mute];
+    } catch (e) {  // older browsers
+      const node = ctx.createScriptProcessor(4096, 1, 1);
+      node.onaudioprocess = e => take(new Float32Array(e.inputBuffer.getChannelData(0)));
+      src.connect(node); node.connect(mute); this.nodes = [src, node, mute];
+    }
+    // simple voice detection: learn the room's quiet, then wait for speech and for the pause after it
+    this.rate = ctx.sampleRate; this.win = []; this.winLen = 0; this.frames = []; this.floor = null;
+    this.t = 0; this.loud = 0; this.started = -1; this.quiet = 0;
+  },
+
+  feed(f32) {
+    if (this.state !== "listening") return;
+    this.frames.push(f32); this.win.push(f32); this.winLen += f32.length;
+    const step = this.rate * 0.03;
+    if (this.winLen < step) return;
+    let sum = 0, n = 0;
+    for (const a of this.win) for (let i = 0; i < a.length; i++) { sum += a[i] * a[i]; n++; }
+    this.win = []; this.winLen = 0; this.t += 30;
+    const rms = Math.sqrt(sum / Math.max(1, n));
+    if (this.t <= 300) { this.floor = Math.min(0.015, this.floor === null ? rms : Math.min(this.floor, rms) * .5 + this.floor * .5); return; }
+    const thr = Math.max(0.012, (this.floor || 0) * 3);
+    $("#mic").style.setProperty("--lvl", Math.min(1, rms / (thr * 4)).toFixed(2));
+    if (this.started < 0) {
+      this.loud = rms > thr ? this.loud + 1 : 0;
+      if (this.loud >= 3) { this.started = Math.max(0, this.frames.length - 1); this.tStart = this.t; }  // spoke for 90 ms
+      else if (this.auto && this.frames.length > 400) this.frames.splice(0, this.frames.length - 100);  // keep a short pre-roll while waiting
+      else if (!this.auto && this.t > 8000) { this.cancel(); toast("I didn't hear anything. Click the mic and try again."); }
+      return;
+    }
+    this.quiet = rms < thr * .7 ? this.quiet + 30 : 0;
+    if (this.quiet >= (this.auto ? 1200 : 900) || this.t - this.tStart > 30000) this.finish();
+  },
+
+  release() {
+    try { this.nodes.forEach(nd => nd.disconnect()); } catch (e) {}
+    this.nodes = [];
+    if (this.stream) this.stream.getTracks().forEach(t => t.stop());
+    if (this.ctx) this.ctx.close().catch(() => {});
+    this.stream = null; this.ctx = null;
+    $("#mic").style.removeProperty("--lvl");
+  },
+  cancel() { this.epoch++; this.release(); this.state = "idle"; this.render(); },
+
+  async finish(manual) {
+    if (this.state !== "listening") return;
+    const epoch = ++this.epoch, frames = this.frames || [], rate = this.rate, auto = this.auto;
+    // stopped by hand before the quiet-detector heard speech: send it all anyway (it may have been soft)
+    const started = this.started >= 0 ? this.started : manual && !auto && this.t > 300 ? 0 : -1;
+    this.release();
+    if (started < 0) { this.state = "idle"; this.render(); if (!auto) toast("I didn't hear anything."); return; }
+    this.state = "thinking"; this.render();
+    let k = started, before = 0;                              // keep about 0.35 s before the first word
+    while (k > 0 && before < rate * 0.35) before += frames[--k].length;
+    const keep = frames.slice(k);
+    let text = "";
+    try {
+      const r = await fetch("/api/listen", { method: "POST", headers: { "Content-Type": "audio/wav" }, body: toWav(keep, rate) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || "Listening failed.");
+      text = (d.text || "").trim();
+    } catch (e) {
+      if (epoch === this.epoch) { this.state = "idle"; this.render(); toast(e.message); }
+      return;
+    }
+    if (epoch !== this.epoch) return;
+    this.state = "idle"; this.render();
+    if (!/[a-z0-9]/i.test(text)) { if (auto) this.maybeAuto(); else toast("I didn't catch that. Try again?"); return; }
+    this.heard(text);
+  },
+
+  heard(text) {
+    const pend = STATE && STATE.pending && STATE.pending.length;
+    if (pend && /\b(roll|rolls|rolling|dice|die|throw)\b/i.test(text) && text.split(/\s+/).length <= 6) return turn("roll");
+    if (this.autoSend && !BUSY) { addYou(text); return turn("say", text); }
+    const box = $("#input"); box.value = text; autosize(); box.focus();
+  },
+};
+
+function toWav(frames, rate) {   // the recording as 16 kHz, 16-bit mono WAV
+  let total = 0; frames.forEach(f => total += f.length);
+  const all = new Float32Array(total); let o = 0; frames.forEach(f => { all.set(f, o); o += f.length; });
+  const ratio = rate / 16000, n = Math.floor(total / ratio), pcm = new Int16Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = Math.floor(i * ratio), b = Math.min(total, Math.max(a + 1, Math.floor((i + 1) * ratio)));
+    let sum = 0; for (let j = a; j < b; j++) sum += all[j];
+    pcm[i] = Math.max(-1, Math.min(1, sum / (b - a))) * 32767;
+  }
+  const buf = new ArrayBuffer(44 + pcm.length * 2), v = new DataView(buf);
+  const str = (off, s) => { for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i)); };
+  str(0, "RIFF"); v.setUint32(4, 36 + pcm.length * 2, true); str(8, "WAVE"); str(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 16000, true);
+  v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, pcm.length * 2, true);
+  new Int16Array(buf, 44).set(pcm);
+  return new Blob([buf], { type: "audio/wav" });
+}
+$("#mic").onclick = () => Mic.click();
+$("#vhands").onclick = () => { if (!Mic.ready) return; Mic.hands = !Mic.hands; Mic.save(); if (!Mic.hands && Mic.state === "listening") Mic.cancel(); Mic.render(); if (Mic.hands) Mic.maybeAuto(); };
+$("#vauto").onclick = () => { Mic.autoSend = !Mic.autoSend; Mic.save(); Mic.render(); };
+
+/* =====================================================================
    The game screen
    ===================================================================== */
 let STATE = null, BUSY = false, MODE = "live", HELLO = null;
@@ -1277,13 +1479,15 @@ function setBusy(b) {
   $("#status").textContent = b ? "The DM is speaking…" : (Voice.who || "");
   $("#undo").disabled = b || !(STATE && STATE.can_undo) || MODE === "demo";
   $("#retry").disabled = b || !(STATE && STATE.can_undo) || MODE === "demo";
-  if (!b) $("#input").focus();
+  $("#mic").disabled = b && Mic.state === "idle";
+  if (!b) { $("#input").focus(); Mic.maybeAuto(); }
 }
 function renderInput(st) {
   const pend = st.pending || [];
   $("#rollrow").hidden = !pend.length;
   $("#rolllabel").textContent = pend.join(", then ");
-  $("#input").placeholder = pend.length ? "Press Enter to roll — or do something else" : "What do you do?";
+  $("#input").placeholder = pend.length ? (Mic.ready ? "Press Enter or say \u201croll\u201d — or do something else" : "Press Enter to roll — or do something else")
+                                         : (Mic.ready ? "What do you do? Type it, or click the mic and say it" : "What do you do?");
 }
 function renderState(st, full) {
   STATE = st;
@@ -1323,6 +1527,7 @@ async function turn(action, text = "") {
   if (BUSY) return;
   if (MODE === "demo") return demoTurn(action, text);
   Voice.stop();  // a new action interrupts the reading
+  if (Mic.state === "listening") Mic.cancel();
   setBusy(true);
   try {
     const r = await fetch("/api/turn", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, text, narrator: Voice.narrator }) });
@@ -1459,7 +1664,7 @@ function startDemo() {
   const bar = $("#demo"); bar.hidden = false;
   bar.innerHTML = `<span class="lbl">Preview</span>` + DEMO.map((d, i) => `<button data-i="${i}">${esc(d[1].terrain)}</button>`).join("");
   bar.querySelectorAll("button").forEach(b => b.onclick = () => demoGo(+b.dataset.i, true));
-  $("#leave").hidden = true; $("#quit").hidden = true; $("#voicebtn").hidden = true;
+  $("#leave").hidden = true; $("#quit").hidden = true; $("#voicebtn").hidden = true; $("#mic").hidden = true;
   const want = +(new URLSearchParams(location.hash.slice(1)).get("scene") || 0);
   demoGo(Math.max(0, Math.min(DEMO.length - 1, want)), false);
   addNote("This is a preview. To play for real, run  python3 dm.py --web  on your Mac. Type anything to wander to the next place, or pick a scene above.");
@@ -1497,6 +1702,7 @@ async function boot() {
   if (!location.protocol.startsWith("http")) return startDemo();
   try { HELLO = await api("/api/hello"); } catch (e) { return startDemo(); }
   Voice.setup(HELLO.voice);
+  Mic.setup(HELLO.ears);
   if (HELLO.state) { $("#title").hidden = true; enterGame(HELLO.state); }
   else { showTitle("home"); renderHome(); }
 }
@@ -1505,10 +1711,11 @@ $("#say").addEventListener("submit", e => { e.preventDefault(); submit(); });
 document.addEventListener("keydown", e => {
   if (e.key !== "Escape") return;
   Voice.stop(); $("#voicepanel").hidden = true; $("#voicebtn").setAttribute("aria-expanded", "false");
+  if (Mic.state !== "idle") Mic.cancel();
   if (!BUSY && !$("#input").disabled) $("#input").focus();
 });
 $("#input").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); } });
-$("#input").addEventListener("input", autosize);
+$("#input").addEventListener("input", () => { autosize(); if (Mic.state === "listening") Mic.cancel(); });
 $("#rollbtn").onclick = () => turn("roll");
 $("#undo").onclick = async () => { if (BUSY) return; try { const d = await api("/api/undo", {}); sceneKey = ""; renderState(d.state, true); } catch (e) { toast(e.message); } };
 $("#retry").onclick = () => {

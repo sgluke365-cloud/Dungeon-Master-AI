@@ -6,6 +6,20 @@ Versions are MAJOR.MINOR.PATCH. PATCH is for bug fixes and small tweaks. MINOR a
 
 To see which version you have, run `python3 dm.py --version`.
 
+## [1.5.0] - 2026-12-04
+
+### Added
+- Listening: click the microphone next to the text box and say what you do instead of typing it. It stops when you pause, writes down what you said, and sends it. Speech recognition (Parakeet, through sherpa-onnx) runs on your Mac, so your voice never leaves it.
+- Say "roll" or "roll the dice" when a roll is waiting.
+- Hands-free mode (in the Voice menu): once the DM has finished writing and reading aloud, the game starts listening by itself.
+- "Send what I say right away" switch (in the Voice menu). Turn it off to check and fix what was heard in the text box first.
+- Misheard story names are put back: if the DM's innkeeper is Hobb and you're heard saying "Cobb", the game sends "Hobb".
+- `setup-voice.sh` now sets up listening too (about 500 MB more). Run `./setup-voice.sh listening` to add only listening, or `./setup-voice.sh narration` for only narration. Running it again skips what's already there.
+- `Play Dungeon Master` offers listening once if you already have narration.
+
+### Changed
+- The voice setup message now names the exact command to run.
+
 ## [1.4.0] - 2026-12-04
 
 ### Added

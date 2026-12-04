@@ -80,22 +80,36 @@ if ! has_model; then
   echo
 fi
 
-# Narration (Kokoro) is optional: offer it once.
-if { [ ! -x voice/env/bin/python ] || [ ! -s voice/kokoro-v1.0.onnx ]; } && [ ! -f voice/.no-thanks ]; then
-  say "New: the Dungeon Master can read the story aloud, with its own voice for each character." \
-      "Setting it up downloads about 500 MB, once."
-  echo
+# The voice is optional: offer it once. Narration (Kokoro) reads the story aloud;
+# listening (Parakeet) lets the player say what they do.
+EARS_MODEL="voice/ears/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
+has_narration() { [ -x voice/env/bin/python ] && [ -s voice/kokoro-v1.0.onnx ]; }
+has_listening() { [ -x voice/env/bin/python ] && [ -s "$EARS_MODEL/encoder.int8.onnx" ]; }
+offer() {  # offer QUESTION WHAT NO-THANKS-FILE: ask once, run ./setup-voice.sh WHAT on yes
   answer=n
-  read -r -p "  Set up narration now? [Y/n] " answer || answer=n
+  read -r -p "  $1 [Y/n] " answer || answer=n
   case "$answer" in
     [nN]*)
-      mkdir -p voice && touch voice/.no-thanks
+      mkdir -p voice && touch "$3"
       say "No problem. To add it later, run ./setup-voice.sh from the game folder." ;;
     *)
-      ./setup-voice.sh || say "Narration setup didn't finish, so the game starts without it." \
-                              "Run ./setup-voice.sh to try again." ;;
+      ./setup-voice.sh $2 || say "Voice setup didn't finish, so the game starts without it." \
+                                 "Run ./setup-voice.sh to try again." ;;
   esac
   echo
+}
+if ! has_narration && [ ! -f voice/.no-thanks ]; then
+  say "New: the Dungeon Master can read the story aloud, with its own voice for each character," \
+      "and listen when you say what you do instead of typing it." \
+      "Setting it up downloads about 1 GB, once. Everything stays on this Mac."
+  echo
+  offer "Set up the voice now?" "" voice/.no-thanks
+  [ -f voice/.no-thanks ] && touch voice/.no-thanks-listening
+elif ! has_listening && [ ! -f voice/.no-thanks-listening ]; then
+  say "New: the Dungeon Master can listen. Click the microphone and say what you do instead of typing it." \
+      "Setting it up downloads about 500 MB, once. Your voice never leaves this Mac."
+  echo
+  offer "Set up listening now?" listening voice/.no-thanks-listening
 fi
 
 say "Opening the game in your browser. Leave this window open while you play."

@@ -57,21 +57,42 @@ The pictures are deliberately simple silhouettes, so most of the detail is still
 
 Opening `ui.html` directly (double-click it) shows a **preview** with sample scenes, so you can see the look without the game running.
 
-## Narration
+## Voice: narration and listening
+
+The Dungeon Master can read the story aloud, and listen when you say what you do. Both run on your Mac: nothing you say leaves it.
+
+### Narration
 
 The Dungeon Master can read the story aloud using [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M), a natural-sounding voice model that runs on your Mac. Each character who speaks gets their own voice, and keeps it for the whole story.
 
-**Setting it up (once):** the first time you double-click **Play Dungeon Master**, it asks whether to set up narration. Or run this from the game folder:
+**Setting it up (once):** the first time you double-click **Play Dungeon Master**, it asks whether to set up the voice. Or run this from the game folder:
 ```bash
-./setup-voice.sh
+./setup-voice.sh              # narration and listening
+./setup-voice.sh narration    # only narration
+./setup-voice.sh listening    # only listening
 ```
-It makes a private Python just for the voice (in `voice/`, using `uv`) and downloads the Kokoro model, about 500 MB in all. No admin password is needed. To remove narration, delete the `voice` folder.
+It makes a private Python just for the voice (in `voice/`, using `uv`) and downloads the models: about 1 GB for both (narration about 500 MB, listening about 500 MB). No admin password is needed. Running it again skips what's already there. To remove it all, delete the `voice` folder.
 
 **In the game:** click **Voice** under the text box to turn narration on or off, pick the narrator's voice, change the speed, or see which voice each character has. Hover over any DM message and click the speaker icon to hear it again. Press **Escape** to stop reading.
 
 Narration works in the browser version only.
 
 Kokoro has 28 English voices. It can't copy a particular person's voice. When a story has more characters than voices, it blends two voices into a new one.
+
+### Listening
+
+Click the **microphone** next to the text box and say what you do, like "I ask Hobb about the old mill". It stops listening when you pause, writes down what you said and sends it. Click the microphone again to stop early.
+
+- **Rolling:** when a roll is waiting, just say "roll" or "roll the dice".
+- **Hands-free:** in the **Voice** menu, turn on *Hands-free*. Once the DM has finished (and finished reading aloud), it starts listening by itself, so you can play without touching the keyboard.
+- **Check before sending:** turn off *Send what I say right away* in the Voice menu, and what you said goes into the text box for you to fix first.
+- Press **Escape**, or start typing, to stop listening.
+
+Speech recognition is [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) (English), run by sherpa-onnx. It can mishear made-up names, so the game puts the story's own names back ("Cobb" becomes "Hobb").
+
+**The first time**, the browser asks to use the microphone: click **Allow**. macOS may also ask whether your browser can use the microphone. If the mic says it isn't allowed, open **System Settings → Privacy & Security → Microphone** and switch your browser on, then reload the game.
+
+Listening works in the browser version only. Use a headset if the DM's narration is loud, or turn on Hands-free, which only listens once the reading has stopped.
 
 ## Playing in Terminal
 
@@ -114,7 +135,7 @@ With 24 GB+ of memory, give the DM a longer memory: `--ctx 16384`.
 - `dm.py` is the game engine. It does the things models are bad at: real dice, the character sheet, HP, XP and level-ups, inventory, quests, saving, and summarising the story once it outgrows the model's memory.
 - `web.py` serves the browser screen and streams the DM's words to it as they're written.
 - `ui.html` is the browser screen: the scene painter, map, dice, character card and narration player.
-- `voice.py` turns text into speech with Kokoro. It runs in its own Python (`voice/env`), made by `setup-voice.sh`.
+- `voice.py` turns text into speech with Kokoro, and `listen.py` turns your speech into text with Parakeet. Both run in their own Python (`voice/env`), made by `setup-voice.sh`.
 
 The DM controls the game with hidden tags: `[HP -5]`, `[ITEM + Silver dagger]`, `[CHECK DEX DC12 sneak past the guard]`, `[ATTACK AC13 goblin]`, `[SCENE cave]`. The engine strips them out, applies them, and shows you the result. Your rolls happen in the engine, so the dice can't fudge. Monster rolls come from a "dice tray" of real random numbers the engine hands the DM every turn.
 
@@ -145,4 +166,5 @@ ollama run dungeon-master
 - **"doesn't have the 'dungeon-master' model"**: run `./setup.sh`.
 - **The DM forgets to ask for rolls, or the picture doesn't match**: try Retry, or use a bigger model.
 - **Slow replies**: the first reply loads the model (10 to 30 s). After that it should be quick.
+- **The microphone doesn't work**: allow it for the page in the browser (the icon by the address bar), and for your browser in System Settings → Privacy & Security → Microphone. Then reload the game.
 - **The browser didn't open**: go to http://127.0.0.1:8765 yourself. If that port is busy, the Terminal window shows the address it used instead.
