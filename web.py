@@ -207,6 +207,7 @@ class App:
                 out.append({"file": p.name, "name": c["name"], "class": c["class"],
                             "level": c["level"], "location": g.get("location", ""),
                             "when": g.get("saved", "")[:16].replace("T", " "),
+                            "points": dm.list_points(p),
                             "scene": g.get("scene") or dm.starting_scene(g.get("setting", ""))})
             except (ValueError, KeyError, OSError):
                 continue
@@ -242,6 +243,8 @@ class App:
             "summary": g.get("summary", ""),
             "setting": g.get("setting", ""),
             "file": s.path.name,
+            "points": dm.list_points(s.path),
+            "point_name": s.default_point_name(),
             "cast": {name: info["voice"] for name, info in s.g.get("cast", {}).items()},
         }
 
@@ -276,10 +279,13 @@ class App:
         self.session.save()
         self.rolled = {}
 
-    def load(self, file: str) -> None:
+    def save_path(self, file: str) -> Path:
         if not re.fullmatch(r"[\w.-]+\.json", file or ""):
             raise ValueError("That isn't a saved game.")
-        path = self.save_dir / file
+        return self.save_dir / file
+
+    def load(self, file: str) -> None:
+        path = self.save_path(file)
         game = json.loads(path.read_text(encoding="utf-8"))
         self.session = dm.Session(game, self.client, path, quiet_ui())
 
@@ -409,6 +415,26 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/load":
                 app.load(str(body.get("file", "")))
                 self._send_json({"state": app.view()})
+            elif path == "/api/point/save":
+                if app.session is None:
+                    raise ValueError("No adventure is open.")
+                point = app.session.save_point(str(body.get("name") or ""))
+                self._send_json({"point": point, "state": app.view()})
+            elif path == "/api/point/load":
+                # From the title screen the page names the adventure too.
+                if body.get("save"):
+                    app.load(str(body["save"]))
+                if app.session is None:
+                    raise ValueError("No adventure is open.")
+                name, kept = app.session.go_back(str(body.get("file", "")))
+                self._send_json({"state": app.view(), "name": name, "kept": kept})
+            elif path == "/api/point/delete":
+                where = app.save_path(str(body["save"])) if body.get("save") else \
+                    app.session.path if app.session else None
+                if where is None:
+                    raise ValueError("No adventure is open.")
+                dm.delete_point(where, str(body.get("file", "")))
+                self._send_json({"points": dm.list_points(where)})
             elif path == "/api/undo":
                 if app.session is None or not app.session.undo_turn():
                     self._send_json({"error": "Nothing to undo."}, 400)

@@ -6,6 +6,18 @@ Versions are MAJOR.MINOR.PATCH. PATCH is for bug fixes and small tweaks. MINOR a
 
 To see which version you have, run `python3 dm.py --version`.
 
+## [1.6.0] - 2026-12-05
+
+### Added
+- Save points. Click **Save** under the text box to keep the adventure as it is now, with a name. Go back to any save point from the same menu, or from the title screen (click "N save points" under an adventure). Going back keeps where you were as an automatic save point, so nothing is lost. Save points can be deleted with ×.
+- In Terminal, `/save` makes a save point (`/save Before the ogre` names it) and `/points` lists them and goes back to one.
+
+### Changed
+- With narration on, the DM's text appears a sentence at a time as the voice reads it, and the sentence being read is highlighted. Press Escape to show the rest at once. Without narration, text appears straight away as before.
+- News from a reply (damage, items, a new quest, the place, the roll prompt) appears once the voice has read that far.
+- Reading an old message aloud highlights each sentence as it's read.
+- Undo and Leave now stop the reading.
+
 ## [1.5.0] - 2026-12-04
 
 ### Added

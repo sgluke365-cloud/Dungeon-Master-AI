@@ -11,4 +11,4 @@ The owner wants every update versioned. Before handing over any change:
 3. Run `./release.sh`. It checks both, commits, tags `vX.Y.Z` and writes `../local-dungeon-master-vX.Y.Z.zip`.
 4. Add the release at the top of the version list doc: https://claude.ai/artifact/QwLreZK18436X8crrttrUh
 
-Old saves must keep loading in every release except a major one. Saved games live in `saves/`, which git ignores.
+Old saves must keep loading in every release except a major one. Saved games live in `saves/` (save points in `saves/points/<adventure>/`), which git ignores.

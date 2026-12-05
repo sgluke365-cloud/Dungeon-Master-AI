@@ -43,7 +43,21 @@ Double-click **Play Dungeon Master**, or run `python3 dm.py --web`. Either start
 - Type what your character does and press **Enter**.
 - When the DM calls for a roll, a **Roll the dice** bar appears. Press **Enter** or click it.
 - **Undo** takes back your last turn. **Retry** has the DM rewrite its last reply, with the same dice.
+- **Save** makes a save point you can come back to (see below).
 - **Leave** saves and goes back to the title screen, where you can start a new tale or continue an old one.
+
+### Saving
+
+The game saves itself after every turn, so **Continue a tale** on the title screen always picks up where you stopped.
+
+**Save points** let you go back to an earlier moment, such as just before a risky fight:
+
+- Click **Save** under the text box, give the save point a name (or keep the suggested one, like "Mill Gate, turn 12") and press **Enter**.
+- To go back, click **Save** and choose **Go back** next to a save point. On the title screen, click **N save points** under an adventure to see its save points.
+- Going back never loses anything: where you were becomes a save point too, marked *automatic*, so you can return to it.
+- Click **×** next to a save point to delete it.
+
+Save points are kept in `saves/points/`, one folder per adventure.
 
 ### How the pictures work
 
@@ -74,6 +88,8 @@ The Dungeon Master can read the story aloud using [Kokoro](https://huggingface.c
 It makes a private Python just for the voice (in `voice/`, using `uv`) and downloads the models: about 1 GB for both (narration about 500 MB, listening about 500 MB). No admin password is needed. Running it again skips what's already there. To remove it all, delete the `voice` folder.
 
 **In the game:** click **Voice** under the text box to turn narration on or off, pick the narrator's voice, change the speed, or see which voice each character has. Hover over any DM message and click the speaker icon to hear it again. Press **Escape** to stop reading.
+
+**The text follows the voice.** With narration on, each sentence appears when the voice reaches it, and the sentence being read is highlighted. News from the reply (damage, a new quest, a roll to make) shows up once the voice has read that far. Press **Escape** to show the rest at once, or turn narration off to see each reply straight away.
 
 Narration works in the browser version only.
 
@@ -108,12 +124,13 @@ Type what your character does or says: `I search the altar` or `"Who sent you?"`
 | `/roll 2d6+1` | roll any dice |
 | `/undo` | take back your last turn |
 | `/retry` | have the DM rewrite its last reply (same dice) |
-| `/save` | save now (it also autosaves every turn) |
+| `/save` | make a save point; `/save Before the ogre` names it (the game also saves after every turn) |
+| `/points` | list save points and go back to one |
 | `/quit` | save and exit (Ctrl+D works too) |
 
 Press **Ctrl+C** while the DM is talking to stop that reply.
 
-Saved games live in `saves/` and work in both versions.
+Saved games and save points live in `saves/` and work in both versions.
 
 ## Choosing a model
 

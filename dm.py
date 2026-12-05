@@ -18,11 +18,12 @@ from __future__ import annotations
 
 # The version of the game. Raise it on every update and add a CHANGELOG.md entry
 # (MAJOR.MINOR.PATCH: fixes -> patch, new features -> minor, breaking changes -> major).
-__version__ = "1.5.0"
+__version__ = "1.6.0"
 
 import argparse
 import copy
 import difflib
+import hashlib
 import json
 import os
 import random
@@ -584,6 +585,42 @@ def speakable(text: str) -> str:
     return text if re.search(r"[A-Za-z0-9]", text) else ""
 
 
+def u16(text: str) -> int:
+    """Length as the browser counts it (UTF-16 units)."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def tidy_spans(text: str, pieces: List[dict]) -> Tuple[str, List[dict]]:
+    """The reply as the log keeps it (no runs of blank lines, no space around it), with each
+    spoken piece's place in it ("at") moved to match."""
+    drop = [False] * len(text)
+    for m in re.finditer(r"\n{3,}", text):
+        for i in range(m.start() + 2, m.end()):
+            drop[i] = True
+    i = 0
+    while i < len(text) and text[i].isspace():
+        drop[i], i = True, i + 1
+    j = len(text) - 1
+    while j >= i and text[j].isspace():
+        drop[j], j = True, j - 1
+    where, old, new, out = {}, 0, 0, []
+    for ch, gone in zip(text, drop):
+        where[old] = new
+        width = 2 if ord(ch) > 0xFFFF else 1
+        old += width
+        if not gone:
+            out.append(ch)
+            new += width
+    where[old] = new
+    moved = []
+    for piece in pieces:
+        if "at" in piece:
+            a, b = piece["at"]
+            piece = dict(piece, at=[where.get(a, 0), where.get(b, new)])
+        moved.append(piece)
+    return "".join(out), moved
+
+
 class Speech:
     """Splits the DM's reply into spoken pieces while it streams.
 
@@ -595,9 +632,9 @@ class Speech:
     OPEN, CLOSE = '"“', '"”'
     ENDS = ".!?…"
 
-    def __init__(self, emit: Callable[[Optional[str], str], None],
+    def __init__(self, emit: Callable[[Optional[str], str, Tuple[int, int]], None],
                  known_names: Callable[[], List[str]]):
-        self.emit = emit
+        self.emit = emit                        # emit(who, text, (start, end) in the shown text)
         self.known_names = known_names
         self.buf: List[str] = []
         self.in_quote = False
@@ -608,6 +645,12 @@ class Speech:
         self.after = ""                         # narration since that quote
         self.ended = False                      # last character ended a sentence
         self.last_who: Optional[str] = None     # who spoke last in this paragraph
+        # Where pieces are in the text on screen, counted in UTF-16 units as the browser counts,
+        # so the page can show each sentence as it is read.
+        self.pos = 0                            # start of the character being read
+        self.cur_end = 0                        # end of the character being read
+        self.buf_start = 0                      # where the narration in buf starts
+        self.q_start = 0                        # where the quote being read starts (its quote mark)
 
     # ---- input
 
@@ -618,12 +661,15 @@ class Speech:
 
     def text(self, s: str) -> None:
         for ch in s:
+            self.cur_end = self.pos + (2 if ord(ch) > 0xFFFF else 1)
             if self.in_quote:
                 self._quoted(ch)
             else:
                 self._narrated(ch)
+            self.pos = self.cur_end
 
     def flush(self) -> None:
+        self.cur_end = self.pos
         if self.in_quote:
             self._close_quote()
         self._narration_out()
@@ -638,19 +684,20 @@ class Speech:
         self.buf.append(ch)
         # a long speech from a known speaker is spoken a sentence at a time
         if self.quote_who and self.ended and ch.isspace() and len(self.buf) > 240:
-            self.emit(self.quote_who, "".join(self.buf))
-            self.buf = []
+            self.emit(self.quote_who, "".join(self.buf), (self.q_start, self.pos))
+            self.buf, self.q_start = [], self.cur_end
         self.ended = ch in self.ENDS
 
     def _close_quote(self) -> None:
         said, self.buf, self.in_quote = "".join(self.buf), [], False
         if not speakable(said):
             return
+        span = (self.q_start, self.cur_end)
         if self.quote_who:
             self.last_who = self.quote_who
-            self.emit(self.quote_who, said)
+            self.emit(self.quote_who, said, span)
         else:
-            self.pending, self.after = (said, self.recent), ""
+            self.pending, self.after = (said, self.recent, span), ""
 
     # ---- outside quotes
 
@@ -660,7 +707,10 @@ class Speech:
             self._resolve(force=True)
             self.in_quote, self.quote_who, self.next_speaker = True, self.next_speaker, None
             self.ended = False
+            self.q_start = self.pos
             return
+        if not self.buf:
+            self.buf_start = self.pos
         self.buf.append(ch)
         self.recent = (self.recent + ch)[-160:]
         if self.pending:
@@ -679,19 +729,20 @@ class Speech:
             self._resolve(force=True)  # the quote came first, so it's spoken first
         text, self.buf = "".join(self.buf), []
         if speakable(text):
-            self.emit(None, text)
+            start = self.buf_start + u16(text) - u16(text.lstrip())
+            self.emit(None, text, (start, start + u16(text.strip())))
 
     def _resolve(self, force: bool = False) -> None:
         if not self.pending:
             return
-        said, before = self.pending
+        said, before, span = self.pending
         self.pending = None
         who = self._guess_speaker(before, self.after)
         if not who and self.last_who and not self._other_speaker(self.after[:60]):
             who = self.last_who  # '"...," he mutters. "...": the same speaker carries on
         if who:
             self.last_who = who
-        self.emit(who, said)
+        self.emit(who, said, span)
 
     def _other_speaker(self, text: str) -> bool:
         """Does the text name someone else speaking ("a voice calls", "the guard says")?"""
@@ -837,7 +888,8 @@ HELP = """
     /quests         quest journal              /recap      the story so far
     /attack goblin  attack right away          /roll 2d6+1 roll any dice
     /undo           take back your last turn   /retry      have the DM rewrite its last reply
-    /save           save now (it autosaves)    /quit       save and exit
+    /save [name]    make a save point          /points     list save points, go back to one
+    /quit           save and exit (it also saves after every turn)
 """
 
 
@@ -1012,6 +1064,70 @@ class TerminalUI:
         pass  # narration is spoken by the browser version
 
 
+# --------------------------------------------------------------------------- saving
+
+def write_json(path: Path, data: dict) -> None:
+    """Write a whole file at once, so a crash never leaves half a save."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+POINT_FILE = re.compile(r"\d{8}-\d{6}-\d{6}\.json")
+
+
+def points_dir(path: Path) -> Path:
+    """The save points of the adventure saved at saves/NAME.json live in saves/points/NAME/."""
+    return path.parent / "points" / path.stem
+
+
+def fingerprint(g: dict) -> str:
+    """Tells whether two saves are at the same moment of the story."""
+    key = json.dumps([g.get("history"), g.get("character"), g.get("pending"), g.get("turn")],
+                     sort_keys=True, ensure_ascii=False)
+    return hashlib.sha1(key.encode("utf-8")).hexdigest()
+
+
+def point_summary(g: dict, file: str) -> dict:
+    c, p = g.get("character", {}), g.get("point", {})
+    return {"file": file, "name": p.get("name") or "Save point", "auto": bool(p.get("auto")),
+            "when": (p.get("when") or g.get("saved", ""))[:16].replace("T", " "),
+            "turn": g.get("turn", 0), "location": g.get("location", ""),
+            "level": c.get("level", 1), "hp": c.get("hp", 0), "max_hp": c.get("max_hp", 0)}
+
+
+def list_points(path: Path) -> List[dict]:
+    """An adventure's save points, newest first."""
+    folder = points_dir(path)
+    if not folder.is_dir():
+        return []
+    out = []
+    for p in sorted(folder.glob("*.json"), reverse=True):  # the names are times
+        if POINT_FILE.fullmatch(p.name):
+            try:
+                out.append(point_summary(json.loads(p.read_text(encoding="utf-8")), p.name))
+            except (ValueError, OSError):
+                continue
+    return out
+
+
+def delete_point(path: Path, file: str) -> None:
+    read_point(path, file)  # checks the name, and that it's there
+    (points_dir(path) / file).unlink()
+
+
+def read_point(path: Path, file: str) -> dict:
+    if not POINT_FILE.fullmatch(file or ""):
+        raise ValueError("That isn't a save point.")
+    try:
+        return json.loads((points_dir(path) / file).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise ValueError("That save point is gone.") from None
+    except (ValueError, OSError) as e:
+        raise ValueError(f"That save point can't be read ({e}).") from None
+
+
 # --------------------------------------------------------------------------- the game
 
 class Session:
@@ -1023,14 +1139,18 @@ class Session:
         # (game before the turn, what was sent, game just before asking the DM)
         self.undo: List[Tuple[dict, str, dict]] = []
         self._scene_tag: Optional[str] = None
+        self._fill_in()
+        self._said: List[dict] = []
+        self._speech: Optional[Speech] = None
+
+    def _fill_in(self) -> None:
+        """Older saves lack some keys; give them their starting values."""
         for key, default in (("pending", []), ("log", []), ("trail", []), ("places", {}),
                              ("quests", []), ("summary", ""), ("turn", 0)):
             self.g.setdefault(key, default)
         self.g.setdefault("scene", starting_scene(self.g.get("setting", "")))
         self.g.setdefault("cast", {})               # character name -> their voice
         self.g.setdefault("narrator", DEFAULT_NARRATOR)
-        self._said: List[dict] = []
-        self._speech: Optional[Speech] = None
 
     # ---- persistence
 
@@ -1038,9 +1158,43 @@ class Session:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.g["saved"] = datetime.now().isoformat(timespec="seconds")
         self.g["app_version"] = __version__  # which version of the game last saved it
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.g, indent=2, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, self.path)
+        write_json(self.path, self.g)
+
+    # ---- save points
+
+    def save_point(self, name: str = "", auto: bool = False) -> dict:
+        """Keep a copy of the adventure as it is now, to come back to later."""
+        self.save()
+        name = " ".join(str(name or "").split())[:60] or self.default_point_name()
+        now = datetime.now()
+        game = copy.deepcopy(self.g)
+        game["point"] = {"name": name, "when": now.isoformat(timespec="seconds"), "auto": auto,
+                         "fp": fingerprint(self.g)}
+        path = points_dir(self.path) / f"{now:%Y%m%d-%H%M%S-%f}.json"
+        write_json(path, game)
+        return point_summary(game, path.name)
+
+    def default_point_name(self) -> str:
+        return f"{self.g.get('location') or 'The beginning'}, turn {self.g.get('turn', 0)}"
+
+    def go_back(self, file: str) -> Tuple[str, bool]:
+        """Return the adventure to a save point. Where it is now becomes a save point first,
+        unless it already is one, so going back never loses anything.
+        Returns the point's name, and whether a save point was made of where you were."""
+        game = read_point(self.path, file)
+        name = game.pop("point", {}).get("name") or "a save point"
+        here = fingerprint(self.g)
+        kept = bool(self.g.get("history")) and all(
+            read_point(self.path, p["file"]).get("point", {}).get("fp") != here
+            for p in list_points(self.path))
+        if kept:
+            self.save_point(f"Before going back to {name}"[:60], auto=True)
+        self.g = game
+        self._fill_in()
+        self.undo = []
+        self.save()
+        return name, kept
+
 
     # ---- views
 
@@ -1200,10 +1354,16 @@ class Session:
                 speech.tag(a, b)
 
         filt = StreamFilter(on_event=heard)
+        shown: List[str] = []  # the text exactly as the screen got it
+
+        def show(text: str) -> None:
+            shown.append(text)
+            self.ui.reply_text(text)
+
         self.ui.begin_reply()
         try:
-            reply = self.client.chat(messages, lambda piece: self.ui.reply_text(filt.feed(piece)))
-            self.ui.reply_text(filt.flush())
+            reply = self.client.chat(messages, lambda piece: show(filt.feed(piece)))
+            show(filt.flush())
             speech.flush()
             self.ui.end_reply()
         except (KeyboardInterrupt, OllamaError) as e:
@@ -1221,7 +1381,8 @@ class Session:
             self.ui.info("(The DM had nothing to say. Try again or rephrase.)")
             return False
         self.g["history"].append({"role": "assistant", "content": reply})
-        self.log({"k": "dm", "s": strip_tags(reply), "say": self._said})
+        text, said = tidy_spans("".join(shown), self._said)
+        self.log({"k": "dm", "s": text, "say": said})
         self.undo = (self.undo + [(before, content, start)])[-20:]
         self.g["pending"] = []
         hp_before, place_before = self.ch["hp"], self.g.get("location")
@@ -1279,8 +1440,9 @@ class Session:
         cast[name] = {"voice": voice, "speed": speed, "kinds": sorted(kinds)}
         return cast[name]
 
-    def _speak(self, who: Optional[str], text: str) -> None:
-        """One spoken piece: the narrator's (voice None: the screen uses its narrator) or a character's."""
+    def _speak(self, who: Optional[str], text: str, span: Optional[Tuple[int, int]] = None) -> None:
+        """One spoken piece: the narrator's (voice None: the screen uses its narrator) or a character's.
+        span is where it is in the text on screen."""
         text = speakable(text)
         if not text:
             return
@@ -1289,6 +1451,8 @@ class Session:
             piece = {"who": who, "voice": info["voice"], "speed": info["speed"], "text": text}
         else:
             piece = {"who": None, "voice": None, "speed": 1.0, "text": text}
+        if span and span[1] > span[0]:
+            piece["at"] = [span[0], span[1]]
         self._said.append(piece)
         self.ui.speech(piece)
 
@@ -1634,13 +1798,32 @@ class Session:
             print(paint("  The DM tries that again...", DIM))
             self.retry()
         elif cmd == "/save":
-            self.save()
-            print(paint(f"  Saved to {self.path}", DIM))
+            point = self.save_point(arg)
+            print(paint(f"  Save point made: {point['name']}. Type /points to go back to it later.", DIM))
+        elif cmd in ("/points", "/load"):
+            self.choose_point()
         elif cmd in ("/quit", "/exit", "/q"):
             return False
         else:
             print(paint("  Unknown command. Type /help for the list.", DIM))
         return True
+
+    def choose_point(self) -> None:
+        points = list_points(self.path)
+        if not points:
+            print(paint("  No save points yet. Type /save to make one.", DIM))
+            return
+        print(paint("\n  Save points:", BOLD))
+        for i, p in enumerate(points[:20], 1):
+            where = f"turn {p['turn']}, HP {p['hp']}/{p['max_hp']}"
+            print(f"  {i}) {p['name']}  " + paint(f"{where}  {p['when']}", DIM))
+        pick = ask("  Go back to which? (Enter to stay here) > ")
+        if not (pick.isdigit() and 1 <= int(pick) <= min(20, len(points))):
+            return
+        name, kept = self.go_back(points[int(pick) - 1]["file"])
+        print(paint(f"  Back to {name}." + (" Where you were is kept as a save point." if kept else ""), DIM))
+        print(self.status_line())
+        self.show_last()
 
     # ---- actions shared by every screen
 

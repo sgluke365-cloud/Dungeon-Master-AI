@@ -89,7 +89,7 @@ main{display:grid;grid-template-rows:clamp(230px,42vh,440px) minmax(0,1fr) auto;
 #log{max-width:720px;margin:0 auto;padding:0 32px}
 .dm{font-size:19px;line-height:1.68;color:var(--text);margin:18px 0 6px}
 .dm p{margin:0 0 .85em}
-.dm.live p:last-child::after{content:"";display:inline-block;width:.5em;height:1em;margin-left:2px;vertical-align:-2px;background:var(--amber);opacity:.7;animation:blink 1s steps(2) infinite}
+.dm.live p:last-child::after,.dm.revealing p:last-child::after{content:"";display:inline-block;width:.5em;height:1em;margin-left:2px;vertical-align:-2px;background:var(--amber);opacity:.7;animation:blink 1s steps(2) infinite}
 @keyframes blink{50%{opacity:0}}
 .you{margin:22px 0 4px;padding-left:16px;border-left:2px solid var(--line2);color:var(--soft);font-style:italic;font-size:17.5px;line-height:1.55}
 .you::before{content:"You  ";font:600 10px var(--sans);letter-spacing:.2em;font-style:normal;color:var(--faint);text-transform:uppercase}
@@ -170,6 +170,44 @@ main{display:grid;grid-template-rows:clamp(230px,42vh,440px) minmax(0,1fr) auto;
 .switch[aria-checked=true]{background:rgba(228,170,90,.3);border-color:rgba(228,170,90,.6)}
 .switch[aria-checked=true]::after{transform:translateX(16px);background:var(--amber)}
 .dm{position:relative}
+/* the sentence being read; new sentences fade in as the voice reaches them */
+.dm mark.now{background:rgba(228,170,90,.13);color:#fbf3e2;border-radius:4px;padding:1px 3px;margin:0 -3px;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+.dm mark.now.fresh{animation:reveal .55s ease-out}
+@keyframes reveal{from{opacity:0;filter:blur(3px)}}
+@media (prefers-reduced-motion:reduce){.dm mark.now.fresh{animation:none}}
+
+/* ---------- save points ---------- */
+#savebtn{display:inline-flex;align-items:center;gap:6px}
+#savebtn svg{width:13px;height:13px}
+#savepanel{position:absolute;left:max(32px,calc(50% - 360px));bottom:calc(100% - 4px);z-index:8;width:min(400px,calc(100% - 64px));padding:16px 18px;border-radius:14px;
+  background:rgba(22,19,16,.97);border:1px solid var(--line2);box-shadow:0 18px 50px rgba(0,0,0,.55);font:500 13px var(--sans);color:var(--soft)}
+#savepanel[hidden]{display:none}
+#savepanel h4{margin:0 0 10px;font:600 10.5px var(--sans);letter-spacing:.2em;text-transform:uppercase;color:var(--mute)}
+#savepanel .saverow{display:flex;gap:8px}
+#savepanel .field{font-size:15px;padding:9px 12px}
+#savepanel .primary{margin:0;padding:9px 16px;flex:none}
+#savepanel .hint{margin:8px 0 0;font:500 12px/1.45 var(--sans);color:var(--faint)}
+#plist{margin-top:16px;padding-top:14px;border-top:1px solid var(--line)}
+#plist:empty{display:none}
+#plist .points{max-height:260px;overflow:auto;margin:0 -8px}
+.points{display:grid;gap:2px}
+.prow{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:9px;text-align:left}
+.prow:hover{background:rgba(255,255,255,.035)}
+.prow .pinfo{min-width:0;flex:1}
+.prow b{display:block;font:400 15.5px var(--serif);color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.prow span{display:block;font:500 11.5px var(--sans);color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.prow .tag{display:inline;margin-right:6px;padding:1px 6px;border-radius:6px;background:rgba(255,255,255,.06);color:var(--mute)}
+.prow .ask{display:inline;font:500 12.5px var(--sans);color:var(--soft);white-space:nowrap}
+.prow button{flex:none}
+.prow .acts{display:flex;align-items:center;gap:4px;flex:none}
+.sm{padding:5px 10px;border-radius:8px;font-size:12px}
+.prow .x{background:none;border:0;padding:4px 7px;border-radius:6px;font:400 17px/1 var(--sans);color:var(--faint)}
+.prow .x:hover{color:#e7a58f;background:rgba(255,255,255,.05)}
+.saveitem{display:grid;gap:2px}
+.ptoggle{justify-self:start;margin-left:16px;padding:3px 0;background:none;border:0;font:500 12px var(--sans);color:var(--mute)}
+.ptoggle:hover{color:var(--amber)}
+.saveitem .points{margin:4px 0 8px 16px;padding-left:10px;border-left:1px solid var(--line2)}
+.saveitem .points[hidden]{display:none}
 .dm.speaking{color:#f4ecdb}
 .dm.speaking::before{content:"";position:absolute;left:-16px;top:6px;bottom:6px;width:2px;border-radius:2px;background:var(--amber);opacity:.7}
 .readaloud{position:absolute;right:-6px;top:-4px;opacity:0;transition:opacity .2s;background:none;border:0;padding:4px;color:var(--mute);border-radius:6px}
@@ -358,6 +396,12 @@ textarea.field{resize:vertical;min-height:70px;font-size:15.5px;line-height:1.45
           <p id="earsreason" style="margin:10px 0 0;font:500 12.5px/1.45 var(--sans);color:#e7a58f"></p>
         </div>
       </div>
+      <div id="savepanel" hidden>
+        <h4>Make a save point</h4>
+        <div class="saverow"><input id="pname" class="field" maxlength="60" aria-label="Name of the save point"><button class="primary" id="psave" type="button">Save</button></div>
+        <p class="hint">Come back to it any time, here or from the title screen. The game also saves itself after every turn.</p>
+        <div id="plist"></div>
+      </div>
       <form id="say" autocomplete="off">
         <textarea id="input" rows="1" placeholder="What do you do?" aria-label="What do you do?"></textarea>
         <button id="mic" type="button" aria-label="Speak your action" title="Click, then say what you do" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg></button>
@@ -367,6 +411,7 @@ textarea.field{resize:vertical;min-height:70px;font-size:15.5px;line-height:1.45
         <button id="voicebtn" type="button" title="Narration" aria-expanded="false" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg><span id="voicelbl">Voice</span><span class="eq"><i></i><i></i><i></i></span></button>
         <button id="undo" type="button" title="Take back your last turn">↶ Undo</button>
         <button id="retry" type="button" title="Have the DM rewrite its last reply (same dice)">↻ Retry</button>
+        <button id="savebtn" type="button" title="Make a save point you can come back to" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M6.5 3.5h11v17l-5.5-4-5.5 4z"/></svg>Save</button>
         <span class="spacer"></span>
         <span class="status" id="status"></span>
         <button id="leave" type="button" title="Save and go back to the title screen">Leave</button>
@@ -1071,7 +1116,7 @@ function md(s) {
 function nearBottom() { const st = $("#story"); return st.scrollHeight - st.scrollTop - st.clientHeight < 160; }
 function scrollDown(force) { const st = $("#story"); if (force || nearBottom()) st.scrollTop = st.scrollHeight; }
 function add(html, cls) { const d = document.createElement("div"); if (cls) d.className = cls; d.innerHTML = html; logEl().appendChild(d); return d; }
-function addYou(s) { const stick = nearBottom(); add(esc(s), "you"); scrollDown(stick); }
+function addYou(s) { Voice.stop(); const stick = nearBottom(); add(esc(s), "you"); scrollDown(stick); }  // a new action stops the reading
 function addRoll(r) {
   const stick = nearBottom();
   add(`<svg viewBox="-60 -60 120 120"><polygon points="0,-52 45,-26 45,26 0,52 -45,26 -45,-26" fill="none" stroke="currentColor" stroke-width="7"/></svg><span class="lbl">${esc(r.label)}</span><span class="res">${esc(r.s ?? r.summary)}</span>`, "roll");
@@ -1088,10 +1133,33 @@ function addFx(kind, s) {
   scrollDown(stick);
 }
 function addNote(s, err) { const stick = nearBottom(); add(esc(s), "note" + (err ? " err" : "")); scrollDown(stick); }
+// A DM message knows its text (_raw), how much of it is on screen (_shown: all of it,
+// unless narration is revealing it a sentence at a time) and the piece being read (_now).
+function paintDM(el) {
+  const raw = el._raw || "", end = Math.min(el._shown ?? Infinity, raw.length), now = el._now;
+  let s = raw.slice(0, end);
+  if (now && now[0] < end) {
+    const a = now[0], b = Math.min(now[1], end);
+    s = s.slice(0, a) + "\uE000" + s.slice(a, b) + "\uE001" + s.slice(b);
+  }
+  let html = md(s);
+  const i = html.indexOf("\uE000"), j = html.indexOf("\uE001");
+  if (i >= 0 && j > i) {
+    const open = `<mark class="now${el._fresh ? " fresh" : ""}">`;
+    html = html.slice(0, i) + open + html.slice(i + 1, j).replace(/<\/p><p>/g, "</mark></p><p>" + open) + "</mark>" + html.slice(j + 1);
+  }
+  html = html.replace(/[\uE000\uE001]/g, "");
+  if (html === el._html) return;
+  const stick = nearBottom(), btn = el.querySelector(":scope > .readaloud");
+  el._html = html; el.innerHTML = html;
+  if (btn) el.appendChild(btn);
+  scrollDown(stick);
+}
+
 function renderLog(log) {
   logEl().innerHTML = ""; fxRow = null;
   for (const e of log || []) {
-    if (e.k === "dm") Voice.attach(add(md(e.s), "dm"), e.say);
+    if (e.k === "dm") { const el = add(md(e.s), "dm"); el._raw = e.s; el._shown = Infinity; Voice.attach(el, e.say); }
     else if (e.k === "you") add(esc(e.s), "you");
     else if (e.k === "fx") addFx(e.kind, e.s);
     else if (e.k === "roll") addRoll(e);
@@ -1216,6 +1284,30 @@ const Voice = {
   },
   explain() { toast(this.reason || "Narration isn't available."); },
 
+  willRead() { return this.ready && this.on && MODE !== "demo"; },
+  // The piece starting to play: put its sentence on screen and highlight it.
+  show(item, playing) {
+    const el = item.el, at = item.seg.at;
+    if (!el || !at || el._raw == null) return;
+    const fresh = el._shown !== Infinity && at[1] > el._shown;
+    if (el._shown !== Infinity) el._shown = Math.max(el._shown, at[1]);
+    el._now = playing ? at : null; el._fresh = fresh;
+    paintDM(el);
+  },
+  // When the voice has read the whole message (or stops), show all of it and what it held back.
+  settle(el) {
+    if (!el || el !== this.rev || !el._ended) return;
+    if ((this.playing && this.playing.el === el) || this.queue.some(i => i.el === el)) return;
+    this.revealAll();
+  },
+  revealAll() {
+    const el = this.rev; this.rev = null;
+    if (el) { el._shown = Infinity; el._now = null; el.classList.remove("revealing"); paintDM(el); }
+    const held = this.held || []; this.held = [];
+    held.forEach(f => { try { f(); } catch (e) { console.error(e); } });
+  },
+  hold(fn) { if (this.rev) (this.held = this.held || []).push(fn); else fn(); },
+
   enqueue(seg, el, force) {
     if (force && Mic.state === "listening") Mic.cancel();  // reading aloud on request: stop listening first
     if (!this.ready || (!this.on && !force) || MODE === "demo") return;
@@ -1247,24 +1339,30 @@ const Voice = {
     catch (e) { if (e.name !== "AbortError" && !this.warned) { this.warned = true; toast(e.message); } }
     if (epoch !== this.epoch) { if (url) URL.revokeObjectURL(url); return; }
     this.queue.shift();
-    if (!url) {
+    if (!url) {  // this piece couldn't be spoken: show its words and go on
       const next = this.queue[0];
+      this.show(item, false);
       if (item.el && (!next || next.el !== item.el)) item.el.classList.remove("speaking");
-      this.playing = null; return this.pump();
+      this.playing = null; this.settle(item.el); return this.pump();
     }
     const a = this.audio = new Audio(url);
     const done = () => {
       URL.revokeObjectURL(url);
       if (epoch !== this.epoch) return;
       const next = this.queue[0];
-      if (item.el && (!next || next.el !== item.el)) item.el.classList.remove("speaking");
+      if (item.el) {  // no highlight while nothing is heard; the next piece puts its own on
+        if (!next || next.el !== item.el) item.el.classList.remove("speaking");
+        item.el._now = null; paintDM(item.el);
+      }
       this.playing = null; this.audio = null; this.who = "";
+      this.settle(item.el);
       this.render(); this.pump();
       if (!this.playing && !this.queue.length) Mic.maybeAuto();
     };
     a.onended = done; a.onerror = done;
     this.who = item.seg.who ? item.seg.who + " is speaking" : "";
     this.render();
+    this.show(item, true);
     try { await a.play(); }
     catch (e) { this.stop(); toast("Click anywhere on the page, then press the speaker on a message to hear it."); return; }
     this.pump();  // fetch the next piece while this one plays
@@ -1276,11 +1374,13 @@ const Voice = {
     if (this.audio) { this.audio.pause(); this.audio = null; }
     if (this.playing && this.playing.el) this.playing.el.classList.remove("speaking");
     document.querySelectorAll(".dm.speaking").forEach(el => el.classList.remove("speaking"));
+    document.querySelectorAll(".dm").forEach(el => { if (el._now) { el._now = null; paintDM(el); } });
     this.playing = null; this.who = "";
+    this.revealAll();
     if ($("#voicebtn")) this.render();
   },
 };
-$("#voicebtn").onclick = e => { e.stopPropagation(); const p = $("#voicepanel"); p.hidden = !p.hidden; $("#voicebtn").setAttribute("aria-expanded", String(!p.hidden)); Voice.render(); };
+$("#voicebtn").onclick = e => { e.stopPropagation(); const p = $("#voicepanel"); p.hidden = !p.hidden; $("#savepanel").hidden = true; $("#savebtn").setAttribute("aria-expanded", "false"); $("#voicebtn").setAttribute("aria-expanded", String(!p.hidden)); Voice.render(); };
 $("#voicepanel").onclick = e => e.stopPropagation();
 document.addEventListener("click", () => { $("#voicepanel").hidden = true; $("#voicebtn").setAttribute("aria-expanded", "false"); });
 $("#vtoggle").onclick = () => { if (!Voice.ready) return; Voice.on = !Voice.on; if (!Voice.on) Voice.stop(); Voice.save(); Voice.render(); };
@@ -1479,6 +1579,7 @@ function setBusy(b) {
   $("#status").textContent = b ? "The DM is speaking…" : (Voice.who || "");
   $("#undo").disabled = b || !(STATE && STATE.can_undo) || MODE === "demo";
   $("#retry").disabled = b || !(STATE && STATE.can_undo) || MODE === "demo";
+  $("#savebtn").disabled = b;
   $("#mic").disabled = b && Mic.state === "idle";
   if (!b) { $("#input").focus(); Mic.maybeAuto(); }
 }
@@ -1495,6 +1596,7 @@ function renderState(st, full) {
   renderSide(st); renderInput(st);
   setScene(st.scene, st.location);
   if (full) renderLog(st.log);
+  if (!$("#savepanel").hidden) renderPoints();
   setBusy(BUSY);
 }
 
@@ -1507,20 +1609,33 @@ async function api(path, body) {
 function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("on"), 4200); }
 
 let live = null, liveRaw = "", liveFrame = 0;
-function paintLive() { liveFrame = 0; if (!live) return; const stick = nearBottom(); live.innerHTML = md(liveRaw); scrollDown(stick); }
+function paintLive() { liveFrame = 0; if (live) paintDM(live); }
 async function handle(ev) {
   switch (ev.t) {
     case "roll": await diceShow(ev); addRoll(ev); break;
-    case "begin": liveRaw = ""; live = add("<p></p>", "dm live"); live._say = []; scrollDown(true); break;
+    case "begin":
+      liveRaw = ""; live = add("<p></p>", "dm live"); live._say = []; live._raw = "";
+      // With narration on, each sentence appears when the voice reaches it.
+      live._shown = Voice.willRead() ? 0 : Infinity;
+      if (live._shown === 0) { Voice.revealAll(); Voice.rev = live; live.classList.add("revealing"); }
+      scrollDown(true); break;
     case "say": if (live) live._say.push(ev); Voice.enqueue(ev, live); break;
-    case "text": liveRaw += ev.s; if (!liveFrame) liveFrame = requestAnimationFrame(paintLive); break;
-    case "end": cancelAnimationFrame(liveFrame); paintLive(); if (live) { live.classList.remove("live"); if (!liveRaw.trim()) live.remove(); else Voice.attach(live, live._say); } live = null; break;
+    case "text": liveRaw += ev.s; if (live) live._raw = liveRaw; if (!liveFrame) liveFrame = requestAnimationFrame(paintLive); break;
+    case "end":
+      cancelAnimationFrame(liveFrame); paintLive();
+      if (live) {
+        live.classList.remove("live"); live._ended = true;
+        if (!liveRaw.trim()) { if (Voice.rev === live) Voice.revealAll(); live.remove(); }
+        else { Voice.attach(live, live._say); Voice.settle(live); }
+      }
+      live = null; break;
     case "abort": Voice.stop(); if (live) live.remove(); live = null; break;
-    case "fx": addFx(ev.kind, ev.s); break;
-    case "info": addNote(ev.s); break;
+    // What the reply changed (damage, a new quest, the map) waits until the voice has read it.
+    case "fx": Voice.hold(() => addFx(ev.kind, ev.s)); break;
+    case "info": Voice.hold(() => addNote(ev.s)); break;
     case "error": addNote(ev.s, true); toast(ev.s); break;
     case "scene": break;
-    case "state": renderState(ev.state, false); break;
+    case "state": STATE = ev.state; Voice.hold(() => renderState(STATE, false)); break;
   }
 }
 async function turn(action, text = "") {
@@ -1555,6 +1670,87 @@ function submit() {
 function autosize() { const t = $("#input"); t.style.height = "auto"; t.style.height = Math.min(140, t.scrollHeight) + "px"; }
 
 /* =====================================================================
+   Save points
+   ===================================================================== */
+const pointCount = n => `${n} save point${n === 1 ? "" : "s"}`;
+function fmtWhen(w) {  // "2026-12-05 21:04" -> "today 21:04" or "5 Dec 21:04"
+  const m = /^(\d{4})-(\d\d)-(\d\d) (\d\d:\d\d)/.exec(w || ""); if (!m) return w || "";
+  const d = new Date(+m[1], m[2] - 1, +m[3]), now = new Date();
+  if (d.toDateString() === now.toDateString()) return "today " + m[4];
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" }) + " " + m[4];
+}
+function pointRows(points, onTitle) {
+  return `<div class="points">${points.map(p => `<div class="prow" data-file="${esc(p.file)}">`
+    + `<div class="pinfo"><b title="${esc(p.name)}">${esc(p.name)}</b><span>${p.auto ? `<span class="tag">automatic</span>` : ""}turn ${p.turn} · HP ${p.hp}/${p.max_hp} · ${esc(fmtWhen(p.when))}</span></div>`
+    + `<div class="acts"><button class="ghost sm go" type="button">Go back</button>${onTitle ? "" : `<button class="x" type="button" title="Delete this save point" aria-label="Delete this save point">×</button>`}</div>`
+    + `</div>`).join("")}</div>`;
+}
+// Going back or deleting asks once more, right in the row.
+function wirePoints(box, onGo, onDelete) {
+  box.querySelectorAll(".prow").forEach(row => {
+    const acts = row.querySelector(".acts"), first = acts.innerHTML, file = row.dataset.file;
+    const ask = (question, yes) => {
+      acts.innerHTML = `<span class="ask">${question}</span><button class="ghost sm yes" type="button">Yes</button><button class="ghost sm no" type="button">No</button>`;
+      acts.querySelector(".yes").onclick = e => { e.stopPropagation(); yes(); };
+      acts.querySelector(".no").onclick = e => { e.stopPropagation(); acts.innerHTML = first; wire(); };
+      acts.querySelector(".yes").focus();
+    };
+    const wire = () => {
+      acts.querySelector(".go").onclick = e => { e.stopPropagation(); ask("Go back here?", () => onGo(file)); };
+      const x = acts.querySelector(".x");
+      if (x && onDelete) x.onclick = e => { e.stopPropagation(); ask("Delete it?", () => onDelete(file)); };
+    };
+    wire();
+  });
+}
+function renderPoints() {
+  if (!STATE) return;
+  $("#pname").placeholder = STATE.point_name || "Name this save point";
+  const pts = STATE.points || [];
+  $("#plist").innerHTML = pts.length ? `<h4>Go back to a save point</h4>${pointRows(pts, false)}` : "";
+  wirePoints($("#plist"), file => goBack(file), dropPoint);
+}
+function closePanels() {
+  $("#voicepanel").hidden = true; $("#voicebtn").setAttribute("aria-expanded", "false");
+  $("#savepanel").hidden = true; $("#savebtn").setAttribute("aria-expanded", "false");
+}
+async function makePoint() {
+  if (!STATE || BUSY) return;
+  try {
+    const d = await api("/api/point/save", { name: $("#pname").value.trim() });
+    STATE.points = d.state.points; STATE.point_name = d.state.point_name;
+    $("#pname").value = ""; closePanels();
+    toast("Saved: " + d.point.name);
+  } catch (e) { toast(e.message); }
+}
+async function goBack(file, save) {
+  if (BUSY) return toast("Wait until the DM has finished.");
+  Voice.stop();
+  try {
+    const d = await api("/api/point/load", save ? { save, file } : { file });
+    closePanels();
+    if (save) enterGame(d.state); else { sceneKey = ""; renderState(d.state, true); $("#input").focus(); }
+    toast(`Back to ${d.name}.` + (d.kept ? " Where you were is kept as a save point." : ""));
+  } catch (e) { toast(e.message); }
+}
+async function dropPoint(file) {
+  try { const d = await api("/api/point/delete", { file }); STATE.points = d.points; renderPoints(); }
+  catch (e) { toast(e.message); }
+}
+$("#savebtn").onclick = e => {
+  e.stopPropagation();
+  const opening = $("#savepanel").hidden;
+  closePanels();
+  if (!opening || !STATE) return;
+  $("#savepanel").hidden = false; $("#savebtn").setAttribute("aria-expanded", "true");
+  renderPoints(); $("#pname").value = ""; $("#pname").focus();
+};
+$("#savepanel").onclick = e => e.stopPropagation();
+document.addEventListener("click", () => { $("#savepanel").hidden = true; $("#savebtn").setAttribute("aria-expanded", "false"); });
+$("#psave").onclick = makePoint;
+$("#pname").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); makePoint(); } });
+
+/* =====================================================================
    Title screen & new character
    ===================================================================== */
 const TITLE_SCENE = { terrain: "forest", time: "dusk", weather: "fog", mood: "mystery" };
@@ -1570,9 +1766,18 @@ function renderHome() {
   let h = "";
   if (!st.ollama) h += `<div class="warn"><p><b>Ollama isn't answering.</b> Open the Ollama app (or run <code>ollama serve</code> in Terminal), then check again.</p><button class="ghost" id="recheck">Check again</button></div>`;
   else if (!st.has_model) h += `<div class="warn"><p><b>The <code>${esc(st.model)}</code> model isn't built yet.</b> In Terminal, from the game folder, run <code>./setup.sh</code>, then check again.</p>${st.models.length ? `<p class="muted">Models you have: ${st.models.map(esc).join(", ")}. Start with <code>python3 dm.py --web --model NAME</code> to use one.</p>` : ""}<button class="ghost" id="recheck">Check again</button></div>`;
-  if (HELLO.saves.length) h += `<h2>Continue a tale</h2><div class="saves">${HELLO.saves.map(s => `<button class="save" data-file="${esc(s.file)}"><b>${esc(s.name)}</b><span>level ${s.level} ${esc(s.class)}${s.location ? " · " + esc(s.location) : ""}</span><small>${esc(s.when)}</small></button>`).join("")}</div>`;
+  if (HELLO.saves.length) h += `<h2>Continue a tale</h2><div class="saves">${HELLO.saves.map(s => `<div class="saveitem" data-file="${esc(s.file)}">`
+    + `<button class="save" data-file="${esc(s.file)}"><b>${esc(s.name)}</b><span>level ${s.level} ${esc(s.class)}${s.location ? " · " + esc(s.location) : ""}</span><small>${esc(s.when)}</small></button>`
+    + (s.points && s.points.length ? `<button class="ptoggle" type="button" aria-expanded="false">${pointCount(s.points.length)} ▾</button><div class="pwrap" hidden>${pointRows(s.points, true)}</div>` : "")
+    + `</div>`).join("")}</div>`;
   h += `<div class="row" style="margin-top:22px;gap:12px"><button class="primary" id="newbtn" style="margin-top:0" ${st.ollama && st.has_model ? "" : "disabled"}>Begin a new tale</button><button class="ghost" id="quitbtn" type="button" title="Close the game">Quit</button></div>`;
   body.innerHTML = h;
+  body.querySelectorAll(".ptoggle").forEach(t => t.onclick = () => {
+    const w = t.nextElementSibling, n = t.parentElement.querySelectorAll(".prow").length;
+    w.hidden = !w.hidden; t.setAttribute("aria-expanded", String(!w.hidden));
+    t.textContent = `${pointCount(n)} ${w.hidden ? "▾" : "▴"}`;
+  });
+  body.querySelectorAll(".saveitem").forEach(item => { const w = item.querySelector(".pwrap"); if (w) wirePoints(w, file => goBack(file, item.dataset.file)); });
   body.querySelectorAll(".save").forEach(b => b.onclick = async () => { try { const d = await api("/api/load", { file: b.dataset.file }); enterGame(d.state); } catch (e) { toast(e.message); } });
   const nb = $("#newbtn"); if (nb) nb.onclick = openCreate;
   $("#quitbtn").onclick = quitGame;
@@ -1664,7 +1869,7 @@ function startDemo() {
   const bar = $("#demo"); bar.hidden = false;
   bar.innerHTML = `<span class="lbl">Preview</span>` + DEMO.map((d, i) => `<button data-i="${i}">${esc(d[1].terrain)}</button>`).join("");
   bar.querySelectorAll("button").forEach(b => b.onclick = () => demoGo(+b.dataset.i, true));
-  $("#leave").hidden = true; $("#quit").hidden = true; $("#voicebtn").hidden = true; $("#mic").hidden = true;
+  $("#leave").hidden = true; $("#quit").hidden = true; $("#voicebtn").hidden = true; $("#mic").hidden = true; $("#savebtn").hidden = true;
   const want = +(new URLSearchParams(location.hash.slice(1)).get("scene") || 0);
   demoGo(Math.max(0, Math.min(DEMO.length - 1, want)), false);
   addNote("This is a preview. To play for real, run  python3 dm.py --web  on your Mac. Type anything to wander to the next place, or pick a scene above.");
@@ -1710,16 +1915,17 @@ Weather.init();
 $("#say").addEventListener("submit", e => { e.preventDefault(); submit(); });
 document.addEventListener("keydown", e => {
   if (e.key !== "Escape") return;
-  Voice.stop(); $("#voicepanel").hidden = true; $("#voicebtn").setAttribute("aria-expanded", "false");
+  Voice.stop(); closePanels();
   if (Mic.state !== "idle") Mic.cancel();
   if (!BUSY && !$("#input").disabled) $("#input").focus();
 });
 $("#input").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); } });
 $("#input").addEventListener("input", () => { autosize(); if (Mic.state === "listening") Mic.cancel(); });
 $("#rollbtn").onclick = () => turn("roll");
-$("#undo").onclick = async () => { if (BUSY) return; try { const d = await api("/api/undo", {}); sceneKey = ""; renderState(d.state, true); } catch (e) { toast(e.message); } };
+$("#undo").onclick = async () => { if (BUSY) return; Voice.stop(); try { const d = await api("/api/undo", {}); sceneKey = ""; renderState(d.state, true); } catch (e) { toast(e.message); } };
 $("#retry").onclick = () => {
   if (BUSY || !STATE || !STATE.can_undo) return;
+  Voice.stop();  // first, so anything it held back lands before the reply is cleared away
   const log = logEl(); while (log.lastElementChild && !log.lastElementChild.matches(".you,.roll")) log.lastElementChild.remove();
   fxRow = null; turn("retry");
 };
@@ -1732,7 +1938,7 @@ async function quitGame() {
   showTitle("home");
   $("#homebody").innerHTML = `<h2>The game is closed</h2><p class="muted" style="font-size:16px;line-height:1.55">Your adventure is saved. To play again, double-click <b>Play Dungeon Master</b> in the game folder.</p>`;
 }
-$("#leave").onclick = async () => { if (BUSY) return; try { const d = await api("/api/leave", {}); HELLO.saves = d.saves; HELLO.state = null; STATE = null; showTitle("home"); renderHome(); } catch (e) { toast(e.message); } };
+$("#leave").onclick = async () => { if (BUSY) return; Voice.stop(); closePanels(); try { const d = await api("/api/leave", {}); HELLO.saves = d.saves; HELLO.state = null; STATE = null; showTitle("home"); renderHome(); } catch (e) { toast(e.message); } };
 $("#reroll").onclick = rerollStats;
 $("#cbegin").onclick = beginNew;
 $("#cback-btn").onclick = () => { showTitle("home"); renderHome(); };
