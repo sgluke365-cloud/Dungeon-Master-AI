@@ -208,6 +208,7 @@ class App:
                             "level": c["level"], "location": g.get("location", ""),
                             "when": g.get("saved", "")[:16].replace("T", " "),
                             "points": dm.list_points(p),
+                            "ended": dm.OUTCOMES.get((g.get("ended") or {}).get("outcome", ""), ""),
                             "scene": g.get("scene") or dm.starting_scene(g.get("setting", ""))})
             except (ValueError, KeyError, OSError):
                 continue
@@ -238,7 +239,9 @@ class App:
             "places": g["places"],
             "pending": s.pending_labels(),
             "log": g["log"][-120:],
-            "can_undo": bool(s.undo),
+            "can_undo": bool(s.undo) and not g["hardcore"],
+            "can_retry": s.can_retry(),
+            "story": s.story_view(),
             "started": bool(g["history"]),
             "summary": g.get("summary", ""),
             "setting": g.get("setting", ""),
@@ -268,11 +271,13 @@ class App:
         else:
             setting = str(body.get("custom") or "").strip()[:400] or dm.SETTINGS[0][1]
         backstory = str(body.get("backstory") or "").strip()[:400]
+        length = body.get("length") if body.get("length") in dm.LENGTHS else dm.DEFAULT_LENGTH
         now = datetime.now()
         game = {
             "version": 1, "created": now.isoformat(timespec="seconds"), "setting": setting,
             "character": dm.make_character(name, cls, stats, backstory), "location": "",
             "quests": [], "summary": "", "history": [], "pending": [], "turn": 0,
+            "length": length, "hardcore": bool(body.get("hardcore")),
         }
         path = self.save_dir / f"{dm.slug(name)}-{now:%Y%m%d-%H%M%S}.json"
         self.session = dm.Session(game, self.client, path, quiet_ui())
@@ -377,6 +382,7 @@ class Handler(BaseHTTPRequestHandler):
                 "status": app.status(), "saves": app.saves(), "state": app.view(),
                 "classes": [{"name": n, "blurb": c["blurb"]} for n, c in dm.CLASSES.items()],
                 "settings": [label for label, _ in dm.SETTINGS],
+                "lengths": [{"key": k, "label": v["label"], "blurb": v["blurb"]} for k, v in dm.LENGTHS.items()],
                 "version": dm.__version__,
                 "voice": dict(app.voice.status(), default=dm.DEFAULT_NARRATOR,
                               voices=[[v, dm.voice_label(v)] for v in sorted(dm.ALL_VOICES)]),
@@ -435,8 +441,19 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("No adventure is open.")
                 dm.delete_point(where, str(body.get("file", "")))
                 self._send_json({"points": dm.list_points(where)})
+            elif path in ("/api/story/wrap", "/api/story/continue"):
+                if app.session is None:
+                    raise ValueError("No adventure is open.")
+                if path.endswith("wrap"):
+                    if not app.session.wrap_up():
+                        raise ValueError("The story is already heading for its ending.")
+                else:
+                    app.session.keep_playing()
+                self._send_json({"state": app.view()})
             elif path == "/api/undo":
-                if app.session is None or not app.session.undo_turn():
+                if app.session is not None and app.session.g.get("hardcore"):
+                    self._send_json({"error": "Hardcore games have no undo."}, 400)
+                elif app.session is None or not app.session.undo_turn():
                     self._send_json({"error": "Nothing to undo."}, 400)
                 else:
                     self._send_json({"state": app.view()})

@@ -46,6 +46,22 @@ Double-click **Play Dungeon Master**, or run `python3 dm.py --web`. Either start
 - **Save** makes a save point you can come back to (see below).
 - **Leave** saves and goes back to the title screen, where you can start a new tale or continue an old one.
 
+### How a story ends
+
+When you create a character, choose how long the tale is:
+
+- **Short story**: one evening, about 30 turns.
+- **Campaign**: several evenings, about 100 turns.
+- **Endless**: no set ending, as long as you like (how every story worked before 1.7.0).
+
+The DM paces the story in three acts and a finale, and **The tale** in the sidebar shows where you are. The first quest is the **main quest**, marked ★ in your journal. Finish it near the end and the story comes to its ending; finish it early and a bigger threat turns up behind it.
+
+The DM's last reply is the final scene and a short epilogue. Then the ending screen shows how it went (**Victory**, **Defeat** or **A bittersweet ending**) with your final numbers. From there you can **keep playing** (the story carries on with no set length), **go back to a save point**, or start a **new adventure**. If the DM runs long, the game makes sure the story ends by about one and a half times its length.
+
+Want it to end sooner? Click **Bring the story to its end** under The tale, and the DM heads for the finale over the next few turns. This is also how you finish an endless story, or one from an older version.
+
+**Hardcore** (a box when you create a character): there's no Undo, and when your health hits 0 you roll a death saving throw. Roll 10 or more on a d20 and you cling to life with 1 HP; roll less and your character dies and the story ends. Retry is off while your life is on the line. Save points still work, if you made one.
+
 ### Saving
 
 The game saves itself after every turn, so **Continue a tale** on the title screen always picks up where you stopped.
@@ -126,6 +142,7 @@ Type what your character does or says: `I search the altar` or `"Who sent you?"`
 | `/retry` | have the DM rewrite its last reply (same dice) |
 | `/save` | make a save point; `/save Before the ogre` names it (the game also saves after every turn) |
 | `/points` | list save points and go back to one |
+| `/end` | have the DM bring the story to its ending soon |
 | `/quit` | save and exit (Ctrl+D works too) |
 
 Press **Ctrl+C** while the DM is talking to stop that reply.

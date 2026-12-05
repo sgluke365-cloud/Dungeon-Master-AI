@@ -18,7 +18,7 @@ from __future__ import annotations
 
 # The version of the game. Raise it on every update and add a CHANGELOG.md entry
 # (MAJOR.MINOR.PATCH: fixes -> patch, new features -> minor, breaking changes -> major).
-__version__ = "1.6.0"
+__version__ = "1.7.0"
 
 import argparse
 import copy
@@ -127,6 +127,38 @@ SKILLS = {
     "deception": "CHA", "intimidation": "CHA", "performance": "CHA",
 }
 XP_TABLE = [0, 300, 900, 2700, 6500, 14000, 23000, 34000, 48000, 64000]  # level cap 10
+
+# How long a story runs. The DM is paced through three acts and a finale, then writes the ending.
+LENGTHS = {
+    "short": {"label": "Short story", "turns": 30, "blurb": "one evening, about 30 turns"},
+    "campaign": {"label": "Campaign", "turns": 100, "blurb": "several evenings, about 100 turns"},
+    "endless": {"label": "Endless", "turns": 0, "blurb": "no set ending, as long as you like"},
+}
+DEFAULT_LENGTH = "short"
+OUTCOMES = {"victory": "Victory", "defeat": "Defeat", "bittersweet": "A bittersweet ending",
+            "death": "Fallen"}
+OUTCOME_WORDS = {"victory": "victory", "win": "victory", "won": "victory", "triumph": "victory",
+                 "success": "victory", "defeat": "defeat", "loss": "defeat", "lost": "defeat",
+                 "failure": "defeat", "bittersweet": "bittersweet", "mixed": "bittersweet",
+                 "death": "death", "dead": "death", "died": "death"}
+# Where a story is, by how far through its length it is: (stage, fraction it lasts until).
+STAGES = [("beginning", 0.2), ("middle", 0.6), ("climax", 0.85), ("finale", 1.2), ("overdue", 1.5)]
+STAGE_TEXT = {
+    "beginning": "Act 1 of 3, the beginning. Introduce the world, the main quest and the people who "
+                 "matter. Give the story one clear main goal that can be won or lost by the end. "
+                 "Plant a mystery or two.",
+    "middle": "Act 2 of 3, the middle. Raise the stakes: complications, clues, a setback or a "
+              "betrayal. Steer the story toward the main quest's final showdown.",
+    "climax": "Act 3 of 3, the climax is coming. No new side quests. Tie the threads together and "
+              "lead the player to the final confrontation of the main quest.",
+    "finale": "The finale. The final confrontation is now. Resolve the main quest within the next "
+              "turn or two, win or lose. Once it is resolved, write the final scene and a short "
+              "epilogue (what becomes of {name} and the world), then end your reply with "
+              "[END victory], [END defeat] or [END bittersweet].",
+    "overdue": "The story has run past its length. End it in this reply: resolve the main quest now, "
+               "write the final scene and a short epilogue, then [END victory], [END defeat] or "
+               "[END bittersweet].",
+}
 
 CLASSES = {
     "Fighter": {
@@ -337,7 +369,7 @@ class Ollama:
 
 # --------------------------------------------------------------------------- text output
 
-TAG_NAMES = "HP|GOLD|XP|ITEM|QUEST|LOCATION|SCENE|VOICE|CHECK|ATTACK|ROLL"
+TAG_NAMES = "HP|GOLD|XP|ITEM|QUEST|LOCATION|SCENE|VOICE|CHECK|ATTACK|ROLL|END"
 TAG_RE = re.compile(r"\[\s*(" + TAG_NAMES + r")\b([^\]\n]*)\]", re.I)
 THINK_RE = re.compile(r"<think>.*?(</think>|$)", re.S)
 
@@ -836,6 +868,7 @@ Tags that change things:
 [QUEST + Find the missing miller]  a new goal        [QUEST - Find the missing miller]  goal completed
 [LOCATION Ruined Watchtower]  whenever the player arrives somewhere new
 [VOICE Hobb man]  put this right before a character's words in quotes, every time a character speaks, so the player hears that character's own voice. Write the character's name, then a few words from: man, woman, boy, girl, old, young, gruff, creature. Use the same name each time that character speaks.
+[END victory]  the story is over. Only when the engine state says the story is in its finale: after the final scene and a short epilogue. Write victory, defeat or bittersweet.
 [SCENE forest night rain]  what the place looks like, for the player's screen. Write it with every LOCATION tag and whenever the time of day or weather changes. Use only these words: tavern, room, cave, dungeon, temple, castle, ruins, town, city, ship, sea, lake, swamp, desert, mountains, forest, plains / dawn, day, dusk, night / clear, rain, snow, fog, storm
 
 Tags that ask the player to roll. When the player tries something with an uncertain outcome, put ONE of these at the very end of your turn and stop. Do not narrate the result yet:
@@ -889,6 +922,7 @@ HELP = """
     /attack goblin  attack right away          /roll 2d6+1 roll any dice
     /undo           take back your last turn   /retry      have the DM rewrite its last reply
     /save [name]    make a save point          /points     list save points, go back to one
+    /end            bring the story to its ending soon
     /quit           save and exit (it also saves after every turn)
 """
 
@@ -1005,7 +1039,8 @@ class TerminalUI:
 
     STYLE = {"hp-": (RED, BOLD), "down": (RED, BOLD), "hp+": (GREEN, BOLD), "gold": (YELLOW,),
              "xp": (MAGENTA,), "level": (MAGENTA, BOLD), "item+": (GREEN,), "item-": (DIM,),
-             "quest+": (BLUE, BOLD), "quest-": (BLUE, BOLD), "place": (CYAN, BOLD)}
+             "quest+": (BLUE, BOLD), "quest-": (BLUE, BOLD), "place": (CYAN, BOLD),
+             "end": (YELLOW, BOLD)}
 
     def __init__(self):
         self.out: Optional[Printer] = None
@@ -1139,6 +1174,7 @@ class Session:
         # (game before the turn, what was sent, game just before asking the DM)
         self.undo: List[Tuple[dict, str, dict]] = []
         self._scene_tag: Optional[str] = None
+        self._last_outcome: Optional[str] = None
         self._fill_in()
         self._said: List[dict] = []
         self._speech: Optional[Speech] = None
@@ -1151,6 +1187,12 @@ class Session:
         self.g.setdefault("scene", starting_scene(self.g.get("setting", "")))
         self.g.setdefault("cast", {})               # character name -> their voice
         self.g.setdefault("narrator", DEFAULT_NARRATOR)
+        if self.g.get("length") not in LENGTHS:
+            self.g["length"] = "endless"            # stories from before 1.7.0 had no ending
+        self.g.setdefault("hardcore", False)
+        self.g.setdefault("main_quest", "")
+        self.g.setdefault("done_quests", [])
+        self.g.setdefault("ended", None)            # {"outcome", "turn", "when"} once it's over
 
     # ---- persistence
 
@@ -1221,6 +1263,9 @@ class Session:
         ]
         if self.g.get("location"):
             parts.append(paint(self.g["location"], CYAN))
+        progress = self.story_progress()
+        if progress:
+            parts.append(paint(progress + (" · hardcore" if self.g["hardcore"] else ""), MAGENTA))
         return "  " + paint(" | ", DIM).join(parts)
 
     def sheet(self) -> str:
@@ -1267,6 +1312,92 @@ class Session:
         lines += ["", "STORY SO FAR", self.g.get("summary") or "The adventure has just begun."]
         return "\n".join(lines)
 
+    # ---- the shape of the story
+
+    def story_total(self) -> int:
+        return LENGTHS[self.g["length"]]["turns"]
+
+    def story_stage(self) -> Optional[str]:
+        """beginning, middle, climax, finale, overdue or last; None for an endless story."""
+        total = self.story_total()
+        if self.g.get("finale_from") is not None:  # the player asked to wrap up, or the main quest is done
+            since = self.g["turn"] - self.g["finale_from"]
+            return "finale" if since < 3 else "overdue" if since < 6 else "last"
+        if not total:
+            return None
+        part = self.g["turn"] / total
+        for stage, until in STAGES:
+            if part < until:
+                return stage
+        return "last"
+
+    def story_line(self) -> str:
+        stage, total, turn = self.story_stage(), self.story_total(), self.g["turn"] + 1
+        if stage is None:
+            return "Story: this adventure has no set ending. Never write [END]."
+        where = f"Story: turn {turn} of about {total}. " if total else f"Story: turn {turn}. "
+        text = STAGE_TEXT["overdue" if stage == "last" else stage].format(name=self.ch["name"])
+        if self.g.get("hardcore"):
+            text += " This is a hardcore game: death is real."
+        return where + text
+
+    def wrap_up(self) -> bool:
+        """The player wants the story to end soon: go straight to the finale."""
+        if self.g["ended"] or self.story_stage() in ("finale", "overdue", "last"):
+            return False
+        self.g["finale_from"] = self.g["turn"]
+        self.note("The player wants the story to come to its end. Head for the final confrontation "
+                  "of the main quest now, and end the story within the next few turns.")
+        self.save()
+        return True
+
+    def keep_playing(self) -> None:
+        """Carry on after the ending, as an endless story."""
+        ended = self.g["ended"]
+        if not ended or ended["outcome"] == "death":
+            return
+        self.g.setdefault("endings", []).append(ended)
+        self.g["ended"], self.g["length"], self.g["main_quest"] = None, "endless", ""
+        self.g.pop("finale_from", None)
+        self.note("The player keeps playing after the ending. Some time has passed: open a new "
+                  "chapter with a fresh hook and a new main quest ([QUEST + ...]).")
+        self.save()
+
+    def story_view(self) -> dict:
+        stage, total = self.story_stage(), self.story_total()
+        ended = self.g["ended"]
+        return {"length": self.g["length"], "label": LENGTHS[self.g["length"]]["label"],
+                "total": total, "turn": self.g["turn"], "stage": stage,
+                "main_quest": self.g["main_quest"], "hardcore": self.g["hardcore"],
+                "can_wrap": not ended and stage not in ("finale", "overdue", "last") and bool(self.g["history"]),
+                "ended": dict(ended, title=OUTCOMES[ended["outcome"]], stats=self.end_stats()) if ended else None}
+
+    def story_progress(self) -> str:
+        """Short label for the status line: "Act 2 · turn 12/30"."""
+        stage = self.story_stage()
+        if self.g["ended"]:
+            return OUTCOMES[self.g["ended"]["outcome"]]
+        if stage is None:
+            return ""
+        act = {"beginning": "Act 1", "middle": "Act 2", "climax": "Act 3"}.get(stage, "Finale")
+        total = self.story_total()
+        return f"{act} · turn {self.g['turn']}" + (f"/{total}" if total and act != "Finale" else "")
+
+    def end_stats(self) -> dict:
+        c = self.ch
+        done = self.g["done_quests"] or [e["s"] for e in self.g["log"]
+                                         if e.get("k") == "fx" and e.get("kind") == "quest-"]
+        return {"turns": self.g["turn"], "level": c["level"], "xp": c["xp"], "gold": c["gold"],
+                "quests": len(done), "places": len(self.g["places"]), "items": len(c["inventory"])}
+
+    def end_story(self, outcome: str) -> None:
+        if self.g["ended"]:
+            return
+        self.g["ended"] = {"outcome": outcome, "turn": self.g["turn"],
+                           "when": datetime.now().isoformat(timespec="seconds")}
+        self.g.pop("finale_from", None)
+        self.fx("end", OUTCOMES[outcome])
+
     def state_block(self) -> str:
         c = self.ch
         nxt = self.next_level_xp()
@@ -1278,6 +1409,8 @@ class Session:
             f"Location: {self.g.get('location') or 'not set yet'}",
             f"Inventory: {', '.join(group_items(c['inventory'])) or 'nothing'}",
             f"Quests: {'; '.join(self.g['quests']) or 'none yet'}",
+            f"Main quest: {self.g['main_quest'] or 'not set yet'}",
+            self.story_line(),
             f"Dice tray: {dice_tray()}",
             "[END ENGINE STATE]",
         ])
@@ -1329,6 +1462,11 @@ class Session:
         `before` is the game as it was when the player started this turn; /undo goes back to it."""
         start = copy.deepcopy(self.g)
         before = before if before is not None else start
+        last = self.story_stage() == "last"  # far past its length: this reply ends the story
+        if last:
+            self.note("This is the final turn. Whatever the player does, the story ends with this "
+                      "reply: resolve the main quest, write the final scene and a short epilogue, "
+                      "then [END victory], [END defeat] or [END bittersweet].")
         notes = self.g.pop("notes", [])
         sent = "\n".join(notes + [content])
         for line in content.splitlines():
@@ -1390,6 +1528,14 @@ class Session:
         self.update_scene(strip_tags(reply), moved=self.g.get("location") != place_before,
                           hurt=self.ch["hp"] < hp_before)
         self.g["turn"] = self.g.get("turn", 0) + 1
+        if self.g.pop("died", False):
+            self.end_story("death")
+        elif last:
+            self.end_story(self._last_outcome or "bittersweet")
+        if self.g.pop("dying", False) and not self.g["ended"] and self.ch["hp"] == 0:
+            self.g["pending"] = [{"type": "death"}]
+        if self.g["ended"]:
+            self.g["pending"] = []
         self.save()
         return True
 
@@ -1527,6 +1673,7 @@ class Session:
 
     def apply_tags(self, tags: List[Tuple[str, str]]) -> None:
         self._scene_tag = None
+        self._last_outcome = None
         for name, arg in tags:
             arg = arg.lstrip(":= ").strip()
             try:
@@ -1550,8 +1697,12 @@ class Session:
         if delta < 0:
             self.fx("hp-", f"-{-delta} HP  ({c['hp']}/{c['max_hp']})")
             if c["hp"] == 0 and before > 0:
-                self.fx("down", "You collapse, unconscious!")
-                self.note(f"{c['name']} is at 0 HP and unconscious.")
+                if self.g.get("hardcore"):
+                    self.fx("down", "You fall, dying! Roll a death saving throw.")
+                    self.g["dying"] = True
+                else:
+                    self.fx("down", "You collapse, unconscious!")
+                    self.note(f"{c['name']} is at 0 HP and unconscious.")
         elif c["hp"] > before:
             self.fx("hp+", f"+{c['hp'] - before} HP  ({c['hp']}/{c['max_hp']})")
 
@@ -1605,16 +1756,50 @@ class Session:
         if m.group(1) == "+":
             if find_match(quests, text) is None:
                 quests.append(text)
-                self.fx("quest+", f"New quest: {text}")
-        else:
-            i = find_match(quests, text)
-            self.fx("quest-", f"Quest complete: {quests.pop(i) if i is not None else text}")
+                if not self.g["main_quest"] and not self.g["ended"]:
+                    self.g["main_quest"] = text
+                    self.fx("quest+", f"Main quest: {text}")
+                else:
+                    self.fx("quest+", f"New quest: {text}")
+            return
+        i = find_match(quests, text)
+        done = quests.pop(i) if i is not None else text
+        self.g["done_quests"].append(done)
+        main = self.g["main_quest"] and find_match([self.g["main_quest"]], done) is not None
+        if not main:
+            self.fx("quest-", f"Quest complete: {done}")
+            return
+        self.fx("quest-", f"Main quest complete: {done}")
+        self.g["main_quest"] = ""
+        stage = self.story_stage()
+        if stage in ("beginning", "middle"):
+            self.note("The main quest is done, but the story is not over yet. Reveal what was really "
+                      "behind it, a bigger threat, and give a new main quest with [QUEST + ...].")
+        elif stage in ("climax", "finale", "overdue", "last") and self.g.get("finale_from") is None:
+            self.g["finale_from"] = self.g["turn"]
+            self.note("The main quest is complete: the story is at its end. In your next reply, "
+                      "write the final scene and a short epilogue, then [END victory] (or "
+                      "[END bittersweet]).")
 
     def tag_location(self, arg: str) -> None:
         place = arg.strip(" .")
         if place and place != self.g.get("location"):
             self.g["location"] = place
             self.fx("place", place)
+
+    def tag_end(self, arg: str) -> None:
+        word = (re.findall(r"[a-z]+", arg.lower()) or ["victory"])[0]
+        outcome = OUTCOME_WORDS.get(word, "victory")
+        if outcome == "death" and self.ch["hp"] > 0:
+            outcome = "defeat"
+        stage = self.story_stage()
+        if stage == "last":
+            self._last_outcome = outcome  # the engine ends it after this reply anyway
+        elif stage in ("finale", "overdue") or (outcome == "death" and self.g.get("hardcore")):
+            self.end_story(outcome)
+        elif stage is not None:
+            self.note(f"Not the end yet: it is only turn {self.g['turn'] + 1} of about "
+                      f"{self.story_total()}. Carry on with the story.")
 
     def tag_voice(self, arg: str) -> None:
         pass  # handled while the reply streams, so the right words get the right voice
@@ -1666,7 +1851,9 @@ class Session:
     def pending_labels(self) -> List[str]:
         labels = []
         for p in self.g["pending"]:
-            if p["type"] == "check":
+            if p["type"] == "death":
+                labels.append("Death saving throw (10 or more to live)")
+            elif p["type"] == "check":
                 labels.append(f"{STAT_NAMES[p['stat']]} check" + (f" ({p['reason']})" if p["reason"] else ""))
             elif p["type"] == "attack":
                 labels.append("Attack" + (f" on {p['target']}" if p["target"] else ""))
@@ -1685,6 +1872,9 @@ class Session:
         """Roll everything the DM asked for. Shows the results, returns lines for the DM."""
         c, lines = self.ch, []
         for p in self.g["pending"]:
+            if p["type"] == "death":
+                lines.append(self.death_save())
+                break  # nothing else matters now
             if p["type"] == "check":
                 m, r = mod(c["stats"][p["stat"]]), die(20)
                 total = r + m
@@ -1719,6 +1909,26 @@ class Session:
             lines.append(line)
         self.g["pending"] = []
         return lines
+
+    def death_save(self) -> str:
+        """Hardcore: at 0 HP one d20 decides. 10 or more and you live with 1 HP; less and you die."""
+        c, r = self.ch, die(20)
+        lives = r >= 10
+        if lives:
+            c["hp"] = 1
+            summary = f"d20: {r}  -> you live!" + ("  (natural 20!)" if r == 20 else "") + " 1 HP"
+            line = (f"(Engine) Death saving throw: rolled {r} -> SUCCESS. {c['name']} clings to life "
+                    "with 1 HP. Narrate a desperate survival.")
+        else:
+            self.g["died"] = True
+            summary = f"d20: {r}  -> you die." + ("  (natural 1)" if r == 1 else "")
+            line = (f"(Engine) Death saving throw: rolled {r} -> FAILURE. {c['name']} dies. This is "
+                    "the end of the story: narrate the death as the final scene, then a short "
+                    "epilogue of how they are remembered, then [END death].")
+        self.rolled({"kind": "check", "label": "Death saving throw", "reason": "", "die": 20,
+                     "natural": r, "bonus": 0, "total": r, "outcome": "success" if lives else "failure",
+                     "summary": summary})
+        return line
 
     def roll_attack(self, target: str, ac: Optional[int]) -> Tuple[dict, str]:
         c = self.ch
@@ -1802,11 +2012,34 @@ class Session:
             print(paint(f"  Save point made: {point['name']}. Type /points to go back to it later.", DIM))
         elif cmd in ("/points", "/load"):
             self.choose_point()
+        elif cmd in ("/end", "/wrap"):
+            if self.wrap_up():
+                print(paint("  The DM will now steer the story to its ending.", DIM))
+            else:
+                print(paint("  The story is already heading for its ending.", DIM))
         elif cmd in ("/quit", "/exit", "/q"):
             return False
         else:
             print(paint("  Unknown command. Type /help for the list.", DIM))
         return True
+
+    def show_ending(self) -> str:
+        """THE END, with how it went. Returns what the player wants next: k, p or q."""
+        e, st = self.g["ended"], self.end_stats()
+        c = self.ch
+        color = RED if e["outcome"] in ("death", "defeat") else YELLOW
+        print()
+        print(paint("  " + "─" * 44, DIM))
+        print(paint("  THE END", BOLD) + "   " + paint(OUTCOMES[e["outcome"]], color, BOLD))
+        print(f"  {c['name']}, level {c['level']} {c['class']}")
+        many = lambda n, word: f"{n} {word}" + ("" if n == 1 else "s")
+        print(paint(f"  {many(st['turns'], 'turn')} · {many(st['quests'], 'quest')} done · "
+                    f"{many(st['places'], 'place')} · {st['gold']} gold · {st['xp']} XP", DIM))
+        print(paint("  " + "─" * 44, DIM))
+        options = (["k) keep playing"] if e["outcome"] != "death" else []) + \
+            ["p) go back to a save point", "q) quit"]
+        pick = ask("  " + "   ".join(options) + "\n  > ", "q").lower()[:1]
+        return pick if pick in ("k", "p") and (pick != "k" or e["outcome"] != "death") else "q"
 
     def choose_point(self) -> None:
         points = list_points(self.path)
@@ -1830,7 +2063,19 @@ class Session:
     def begin(self) -> bool:
         return self.dm_turn(OPENING.format(name=self.ch["name"]))
 
+    def over(self) -> bool:
+        """True when the story has ended or the player must roll to survive first; says so."""
+        if self.g["ended"]:
+            self.ui.info("(The story has ended. Keep playing, go back to a save point, or start a new one.)")
+            return True
+        if any(p["type"] == "death" for p in self.g["pending"]):
+            self.ui.info("(You are dying. Roll your death saving throw first.)")
+            return True
+        return False
+
     def act(self, text: str) -> bool:
+        if self.over():
+            return False
         return self.dm_turn("PLAYER: " + text)
 
     def roll_now(self) -> bool:
@@ -1839,20 +2084,31 @@ class Session:
         return bool(results) and self.dm_turn("\n".join(results), before)
 
     def attack(self, target: str) -> bool:
+        if self.over():
+            return False
         before = copy.deepcopy(self.g)
         result, line = self.roll_attack(target, None)
         self.rolled(result)
         return self.dm_turn(f"PLAYER: I attack {target or 'my target'}.\n{line}", before)
 
     def undo_turn(self) -> bool:
-        if not self.undo:
+        if not self.undo or self.g.get("hardcore"):  # hardcore: no taking things back
             return False
         self.g = self.undo.pop()[0]
         self.save()
         return True
 
-    def retry(self) -> bool:
+    def can_retry(self) -> bool:
+        """Retry rewrites the DM's last reply. In a hardcore game, not once a life is on the line."""
         if not self.undo:
+            return False
+        if self.g.get("hardcore") and (any(p["type"] == "death" for p in self.g["pending"])
+                                       or (self.g["ended"] or {}).get("outcome") == "death"):
+            return False
+        return True
+
+    def retry(self) -> bool:
+        if not self.can_retry():
             return False
         before, content, start = self.undo.pop()
         self.g = start  # same dice, same moment: only the DM's words change
@@ -1865,6 +2121,17 @@ class Session:
             print(paint(f"\n  Welcome back, {self.ch['name']}. Where we left off:", DIM))
             self.show_last()
         while True:
+            if self.g["ended"]:
+                pick = self.show_ending()
+                if pick == "k":
+                    self.keep_playing()
+                    print(paint("  The story goes on. Say what you do next.", DIM))
+                elif pick == "p":
+                    self.choose_point()
+                    if self.g["ended"]:
+                        continue
+                else:
+                    break
             if not self.g["history"]:
                 if not self.begin():
                     if ask(paint("  Press Enter to try again, or type q to quit. ", DIM)).lower() == "q":
@@ -1941,12 +2208,22 @@ def new_game(save_dir: Path) -> Tuple[dict, Path]:
 
     backstory = ask("\n  Anything about your character's past? (Enter to skip) > ")
 
+    keys = list(LENGTHS)
+    print()
+    for i, key in enumerate(keys, 1):
+        print(f"  {i}) {paint(LENGTHS[key]['label'], BOLD)}: {LENGTHS[key]['blurb']}")
+    pick = ask("  How long a story? [1] > ", "1")
+    length = keys[int(pick) - 1] if pick.isdigit() and 1 <= int(pick) <= len(keys) else DEFAULT_LENGTH
+    hardcore = ask("  Hardcore? No undo, and at 0 HP you roll to survive; fail and the story ends. "
+                   "[y/N] > ", "n").lower().startswith("y")
+
     character = make_character(name, cls, stats, backstory)
     now = datetime.now()
     game = {
         "version": 1, "created": now.isoformat(timespec="seconds"),
         "setting": setting, "character": character, "location": "",
         "quests": [], "summary": "", "history": [], "pending": [], "turn": 0,
+        "length": length, "hardcore": hardcore,
     }
     path = save_dir / f"{slug(name)}-{now:%Y%m%d-%H%M%S}.json"
     print(paint(f"\n  {name} the {cls} sets out. Type /help any time for commands.", DIM))

@@ -6,6 +6,22 @@ Versions are MAJOR.MINOR.PATCH. PATCH is for bug fixes and small tweaks. MINOR a
 
 To see which version you have, run `python3 dm.py --version`.
 
+## [1.7.0] - 2026-12-05
+
+### Added
+- Real endings. When you create a character, choose the length of the tale: Short story (about 30 turns), Campaign (about 100 turns) or Endless. The DM paces the story in three acts and a finale, and ends it with a final scene and an epilogue.
+- The ending screen: Victory, Defeat, A bittersweet ending or Fallen, with your final turns, level, quests, places, gold and experience. Keep playing, go back to a save point, or start a new adventure.
+- The main quest: the story's first quest, marked ★ in the journal. Finishing it near the end brings the ending; finishing it early reveals a bigger threat.
+- "The tale" in the sidebar shows the act and how far the story has come.
+- "Bring the story to its end" (`/end` in Terminal) sends the DM to the finale, for any story, endless ones included.
+- Hardcore mode: no Undo, and at 0 HP a death saving throw (d20, 10 or more to live). Fail it and your character dies and the story ends.
+- The title screen marks finished adventures (Victory, Fallen and so on).
+- In Terminal, the new length and hardcore questions, the story's progress on the status line, and a THE END screen.
+
+### Changed
+- The game makes sure a story with a length ends by about one and a half times that length, even if the DM forgets.
+- Stories from older versions open as Endless, unchanged.
+
 ## [1.6.0] - 2026-12-05
 
 ### Added
