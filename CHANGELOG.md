@@ -6,6 +6,16 @@ Versions are MAJOR.MINOR.PATCH. PATCH is for bug fixes and small tweaks. MINOR a
 
 To see which version you have, run `python3 dm.py --version`.
 
+## [1.7.1] - 2026-12-05
+
+### Fixed
+- The game's own lines were shown and read aloud when the DM model copied them into its story, like "(Engine) 2d6 roll: rolled 5 + 3 = 8 vs DC 10 -> FAILURE". They are now hidden from the text and the narration.
+- Notes the model wrote in square brackets that aren't game tags, like "[DEX SAVE DC 13 against the Frost Bolt]", were shown and read aloud. They are now hidden. If the note asks for a roll (an ability and a DC, or an attack against an AC), it becomes a real roll you can make with Enter or by saying "roll".
+- The model no longer sees those lines in its own earlier replies, so it is less likely to keep writing them.
+
+### Changed
+- The DM's instructions now say not to write roll results or other notes in brackets, and that quests are goals that take several scenes, not single steps like "Reach the altar".
+
 ## [1.7.0] - 2026-12-05
 
 ### Added

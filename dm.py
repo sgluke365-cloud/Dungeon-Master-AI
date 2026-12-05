@@ -18,7 +18,7 @@ from __future__ import annotations
 
 # The version of the game. Raise it on every update and add a CHANGELOG.md entry
 # (MAJOR.MINOR.PATCH: fixes -> patch, new features -> minor, breaking changes -> major).
-__version__ = "1.7.0"
+__version__ = "1.7.1"
 
 import argparse
 import copy
@@ -374,9 +374,67 @@ TAG_RE = re.compile(r"\[\s*(" + TAG_NAMES + r")\b([^\]\n]*)\]", re.I)
 THINK_RE = re.compile(r"<think>.*?(</think>|$)", re.S)
 
 
+# Things the model sometimes writes that are not story: it repeats the engine's own lines
+# ("(Engine) 2d6 roll: rolled 5 + 3 = 8 ...") or makes up bracket notes ("[DEX SAVE DC 13]").
+# They are never shown or read aloud. A made-up roll request still becomes a real roll.
+ENGINE_ECHO_RE = re.compile(r"\(\s*engine(?![a-z])[^\n]*", re.I)
+BRACKET_RE = re.compile(r"\[[^\]\n]{0,160}\]")
+ABILITY_WORD_RE = re.compile(r"\b(STR|DEX|CON|INT|WIS|CHA|strength|dexterity|constitution|intelligence|"
+                             r"wisdom|charisma)\b", re.I)
+
+
+def loose_tag(inner: str) -> Optional[Tuple[str, str]]:
+    """A roll asked for in the model's own words: "DEX SAVE DC 13 against the Frost Bolt" is a
+    CHECK, "attack roll on the cultist, AC 13" an ATTACK. Anything else in brackets: None."""
+    inner = inner.strip()
+    dc = re.search(r"\bDC\s*:?\s*(\d+)", inner, re.I)
+    if dc:
+        rest = inner[:dc.start()] + " " + inner[dc.end():]
+        rest = re.sub(r"\bsaving\s+throws?\b|\bsave\b", "save", rest, flags=re.I)
+        rest = re.sub(r"^\s*(roll|make|attempt)\b", "", rest, flags=re.I)
+        rest = re.sub(r"^\s*(an?|the)\b", "", rest, flags=re.I)
+        ability = ABILITY_WORD_RE.search(rest)
+        if ability:  # the ability goes first, where the CHECK tag looks for it
+            rest = rest[:ability.start()] + " " + rest[ability.end():]
+        rest = re.sub(r"\(\s*\)", "", rest)
+        rest = " ".join(re.sub(r"\s*,(\s*,)*\s*", ", ", rest).split()).strip(" ,:;-")
+        parts = [ability.group(1)[:3].upper() if ability else "", f"DC{dc.group(1)}", rest]
+        return "CHECK", " ".join(x for x in parts if x)
+    if re.search(r"\battack", inner, re.I) and re.search(r"\bAC\s*:?\s*\d+", inner, re.I):
+        text = re.sub(r"\b(make\s+an?\s+)?attack(\s+roll)?(\s+(against|on|at|vs\.?))?\b", "", inner, flags=re.I)
+        return "ATTACK", " ".join(text.split()).strip(" ,:;-")
+    return None
+
+
+DICE_IN_TEXT_RE = re.compile(r"\d*\s*d\s*\d+(?:\s*[+-]\s*\d+)?", re.I)
+
+
+def normal_tag(name: str, arg: str) -> Optional[Tuple[str, str]]:
+    """A ROLL with no dice is usually a check in disguise ("Roll a Dexterity saving throw, DC 14")."""
+    if name == "ROLL" and not DICE_IN_TEXT_RE.search(arg):
+        return loose_tag(arg)
+    return name, arg
+
+
 def strip_tags(text: str) -> str:
     text = THINK_RE.sub("", text)
     text = TAG_RE.sub("", text)
+    text = ENGINE_ECHO_RE.sub("", text)
+    text = BRACKET_RE.sub("", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def tidy_reply(reply: str) -> str:
+    """The reply as the model will see it in later turns: no repeated engine lines, made-up roll
+    notes rewritten as proper tags, other bracket notes gone, so it doesn't learn the habit."""
+    def fix(m: "re.Match") -> str:
+        tag = TAG_RE.fullmatch(m.group(0))
+        found = normal_tag(tag.group(1).upper(), tag.group(2).strip()) if tag else loose_tag(m.group(0)[1:-1])
+        if tag and found == (tag.group(1).upper(), tag.group(2).strip()):
+            return m.group(0)
+        return f"[{found[0]} {found[1]}]" if found else ""
+    text = ENGINE_ECHO_RE.sub("", THINK_RE.sub("", reply))
+    text = BRACKET_RE.sub(fix, text)
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
@@ -389,6 +447,7 @@ class StreamFilter:
     def __init__(self, on_event: Optional[Callable[..., None]] = None):
         self.buf = ""
         self.in_think = False
+        self.in_echo = False  # inside a repeated "(Engine) ..." line: dropped up to the line's end
         self.tags: List[Tuple[str, str]] = []
         self.on_event = on_event
 
@@ -410,7 +469,15 @@ class StreamFilter:
                 self.buf = self.buf[end + 8:]
                 self.in_think = False
                 continue
-            m = re.search(r"[\[<]", self.buf)
+            if self.in_echo:
+                end = self.buf.find("\n")
+                if end == -1:
+                    self.buf = ""
+                    break
+                self.buf = self.buf[end:]
+                self.in_echo = False
+                continue
+            m = re.search(r"[\[<(]", self.buf)
             if not m:
                 emit(self.buf)
                 self.buf = ""
@@ -427,6 +494,20 @@ class StreamFilter:
                     emit("<")
                     self.buf = self.buf[1:]
                 continue
+            if self.buf[0] == "(":
+                head = "(" + self.buf[1:16].lstrip().lower()
+                if head.startswith("(engine") and len(head) > 7:
+                    if head[7].isalpha():  # "(engineer" is a word, not the engine
+                        emit("(")
+                        self.buf = self.buf[1:]
+                    else:
+                        self.in_echo = True
+                elif "(engine".startswith(head) and len(self.buf) < 16:
+                    break  # wait for more text
+                else:
+                    emit("(")
+                    self.buf = self.buf[1:]
+                continue
             close, newline = self.buf.find("]"), self.buf.find("\n")
             if newline != -1 and (close == -1 or newline < close):
                 emit("[")  # not a tag: tags never span lines
@@ -439,19 +520,19 @@ class StreamFilter:
                     break  # wait for the rest of the tag
             else:
                 tag = TAG_RE.fullmatch(self.buf[:close + 1])
-                if tag:
-                    name, arg = tag.group(1).upper(), tag.group(2).strip()
+                found = normal_tag(tag.group(1).upper(), tag.group(2).strip()) if tag else \
+                    loose_tag(self.buf[1:close])
+                if found:
+                    name, arg = found
                     self.tags.append((name, arg))
                     if self.on_event:
                         self.on_event("tag", name, arg)
-                    self.buf = self.buf[close + 1:]
-                else:
-                    emit("[")
-                    self.buf = self.buf[1:]
+                # Any other note in brackets is the model talking to the engine, not story: hidden.
+                self.buf = self.buf[close + 1:]
         return "".join(out)
 
     def flush(self) -> str:
-        rest, self.buf = ("" if self.in_think else self.buf), ""
+        rest, self.buf = ("" if self.in_think or self.in_echo else self.buf), ""
         if rest and self.on_event:
             self.on_event("text", rest)
         return rest
@@ -865,7 +946,7 @@ Tags that change things:
 [GOLD +20]  [GOLD -5]
 [XP +50]  after the player overcomes a challenge (25-75 minor, 100-300 major)
 [ITEM + Silver dagger]  [ITEM - Healing potion]  whenever something is gained, used up, lost or given away
-[QUEST + Find the missing miller]  a new goal        [QUEST - Find the missing miller]  goal completed
+[QUEST + Find the missing miller]  a new goal that takes several scenes, not a single step like reaching a door        [QUEST - Find the missing miller]  goal completed
 [LOCATION Ruined Watchtower]  whenever the player arrives somewhere new
 [VOICE Hobb man]  put this right before a character's words in quotes, every time a character speaks, so the player hears that character's own voice. Write the character's name, then a few words from: man, woman, boy, girl, old, young, gruff, creature. Use the same name each time that character speaks.
 [END victory]  the story is over. Only when the engine state says the story is in its finale: after the final scene and a short epilogue. Write victory, defeat or bittersweet.
@@ -877,7 +958,7 @@ Tags that ask the player to roll. When the player tries something with an uncert
 [ROLL 2d6 what it is for]  any other roll the player makes.
 
 The engine answers with a line like: (Engine) DEX check, sneak past the guard: rolled 13 +2 = 15 vs DC 12 -> SUCCESS
-Then narrate what happens, following that result.
+Then narrate what happens, following that result. Never write those (Engine) lines or any roll result yourself, and never put anything in square brackets except the tags above.
 
 Enemies and the world: never invent numbers. Use the dice tray from the engine state, in order, for enemy attacks, enemy damage and random events. An enemy hits if its d20 plus its attack bonus (usually +3 to +5) is at least the player's AC; then write [HP -n] with the damage. Track enemy hit points yourself (goblin 7, wolf 11, bandit 11, orc 15, ogre 59).
 
@@ -1518,7 +1599,7 @@ class Session:
             self.g = before
             self.ui.info("(The DM had nothing to say. Try again or rephrase.)")
             return False
-        self.g["history"].append({"role": "assistant", "content": reply})
+        self.g["history"].append({"role": "assistant", "content": tidy_reply(reply)})
         text, said = tidy_spans("".join(shown), self._said)
         self.log({"k": "dm", "s": text, "say": said})
         self.undo = (self.undo + [(before, content, start)])[-20:]
@@ -1836,10 +1917,11 @@ class Session:
         if m:
             ac = int(m.group(1))
             arg = (arg[:m.start()] + " " + arg[m.end():]).strip()
-        self.g["pending"].append({"type": "attack", "ac": ac, "target": arg.strip(" ,:;-()")})
+        target = re.sub(r"^(roll\s+)?(on|against|at|vs\.?)\s+", "", arg.strip(" ,:;-()"), flags=re.I)
+        self.g["pending"].append({"type": "attack", "ac": ac, "target": target})
 
     def tag_roll(self, arg: str) -> None:
-        m = re.search(r"\d*\s*d\s*\d+(?:\s*[+-]\s*\d+)?", arg, re.I)
+        m = DICE_IN_TEXT_RE.search(arg)
         if not m:
             return
         reason = (arg[:m.start()] + " " + arg[m.end():]).strip(" ,:;-()")
