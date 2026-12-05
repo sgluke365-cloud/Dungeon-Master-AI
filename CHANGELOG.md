@@ -6,6 +6,14 @@ Versions are MAJOR.MINOR.PATCH. PATCH is for bug fixes and small tweaks. MINOR a
 
 To see which version you have, run `python3 dm.py --version`.
 
+## [1.8.0] - 2026-12-06
+
+### Added
+- Delete an adventure. On the title screen, click × next to it and confirm with Delete; its save points go too. Undo brings it straight back.
+- Deleted adventures are kept in `saves/deleted/` rather than destroyed, so one can still be brought back later by moving it back into `saves`.
+- In Terminal, "d) Delete an adventure" in the list of saved adventures, with the same safety net.
+- Messages at the bottom of the screen can now carry a button (used for Undo).
+
 ## [1.7.1] - 2026-12-05
 
 ### Fixed

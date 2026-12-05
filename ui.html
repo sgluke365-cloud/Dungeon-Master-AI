@@ -369,6 +369,17 @@ textarea.field{resize:vertical;min-height:70px;font-size:15.5px;line-height:1.45
 #toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(20px);opacity:0;z-index:40;padding:11px 18px;border-radius:10px;
   background:#2a1a16;border:1px solid rgba(207,85,69,.5);font:500 14px var(--sans);transition:all .3s;pointer-events:none;max-width:90vw}
 #toast.on{opacity:1;transform:translateX(-50%)}
+#toast.act{pointer-events:auto;display:flex;align-items:center;gap:14px}
+#toast button{padding:4px 12px;border-radius:8px;border:1px solid rgba(228,170,90,.55);background:none;color:#f3d39a;font:600 13px var(--sans)}
+#toast button:hover{background:rgba(228,170,90,.12)}
+.srow{display:flex;gap:6px;align-items:stretch}
+.srow .save{flex:1;min-width:0}
+.sdel{flex:none;width:40px;border-radius:12px;border:1px solid transparent;background:none;color:var(--faint);font:400 20px/1 var(--sans);opacity:.45;transition:opacity .2s,color .2s,border-color .2s}
+.saveitem:hover .sdel,.sdel:focus-visible{opacity:1}
+.sdel:hover{color:#e7a58f;border-color:var(--line2)}
+.sdelask{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:4px 0 6px;padding:10px 14px;border-radius:12px;border:1px solid rgba(207,85,69,.45);background:rgba(207,85,69,.07);font:500 13.5px var(--sans);color:var(--soft)}
+.sdelask span{flex:1;min-width:180px}
+.sdelask .yes{border-color:rgba(207,85,69,.6);color:#f1b3a6}
 #demo{position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:30;display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:center;
   max-width:min(980px,94vw);padding:8px 10px;border-radius:14px;background:rgba(12,10,9,.82);border:1px solid var(--line2);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
 #demo[hidden]{display:none}
@@ -1732,7 +1743,17 @@ async function api(path, body) {
   if (!r.ok) throw new Error(data.error || r.statusText);
   return data;
 }
-function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("on"), 4200); }
+function toast(msg, action) {  // action: {label, fn}, a button in the toast (such as Undo)
+  const t = $("#toast");
+  t.textContent = msg; t.classList.toggle("act", !!action);
+  if (action) {
+    const b = document.createElement("button"); b.type = "button"; b.textContent = action.label;
+    b.onclick = () => { t.classList.remove("on", "act"); action.fn(); };
+    t.appendChild(b);
+  }
+  t.classList.add("on"); clearTimeout(t._h);
+  t._h = setTimeout(() => t.classList.remove("on", "act"), action ? 9000 : 4200);
+}
 
 let live = null, liveRaw = "", liveFrame = 0;
 function paintLive() { liveFrame = 0; if (live) paintDM(live); }
@@ -1894,7 +1915,8 @@ function renderHome() {
   if (!st.ollama) h += `<div class="warn"><p><b>Ollama isn't answering.</b> Open the Ollama app (or run <code>ollama serve</code> in Terminal), then check again.</p><button class="ghost" id="recheck">Check again</button></div>`;
   else if (!st.has_model) h += `<div class="warn"><p><b>The <code>${esc(st.model)}</code> model isn't built yet.</b> In Terminal, from the game folder, run <code>./setup.sh</code>, then check again.</p>${st.models.length ? `<p class="muted">Models you have: ${st.models.map(esc).join(", ")}. Start with <code>python3 dm.py --web --model NAME</code> to use one.</p>` : ""}<button class="ghost" id="recheck">Check again</button></div>`;
   if (HELLO.saves.length) h += `<h2>Continue a tale</h2><div class="saves">${HELLO.saves.map(s => `<div class="saveitem" data-file="${esc(s.file)}">`
-    + `<button class="save" data-file="${esc(s.file)}"><b>${esc(s.name)}</b><span>level ${s.level} ${esc(s.class)}${s.location ? " · " + esc(s.location) : ""}${s.ended ? `<em class="fin${s.ended === "Fallen" ? " dead" : ""}">${esc(s.ended)}</em>` : ""}</span><small>${esc(s.when)}</small></button>`
+    + `<div class="srow"><button class="save" data-file="${esc(s.file)}"><b>${esc(s.name)}</b><span>level ${s.level} ${esc(s.class)}${s.location ? " · " + esc(s.location) : ""}${s.ended ? `<em class="fin${s.ended === "Fallen" ? " dead" : ""}">${esc(s.ended)}</em>` : ""}</span><small>${esc(s.when)}</small></button>`
+    + `<button class="sdel" type="button" title="Delete this adventure" aria-label="Delete ${esc(s.name)}'s adventure">×</button></div>`
     + (s.points && s.points.length ? `<button class="ptoggle" type="button" aria-expanded="false">${pointCount(s.points.length)} ▾</button><div class="pwrap" hidden>${pointRows(s.points, true)}</div>` : "")
     + `</div>`).join("")}</div>`;
   h += `<div class="row" style="margin-top:22px;gap:12px"><button class="primary" id="newbtn" style="margin-top:0" ${st.ollama && st.has_model ? "" : "disabled"}>Begin a new tale</button><button class="ghost" id="quitbtn" type="button" title="Close the game">Quit</button></div>`;
@@ -1906,10 +1928,34 @@ function renderHome() {
   });
   body.querySelectorAll(".saveitem").forEach(item => { const w = item.querySelector(".pwrap"); if (w) wirePoints(w, file => goBack(file, item.dataset.file)); });
   body.querySelectorAll(".save").forEach(b => b.onclick = async () => { try { const d = await api("/api/load", { file: b.dataset.file }); enterGame(d.state); } catch (e) { toast(e.message); } });
+  body.querySelectorAll(".sdel").forEach(b => b.onclick = () => askDelete(b.closest(".saveitem")));
   const nb = $("#newbtn"); if (nb) nb.onclick = openCreate;
   $("#quitbtn").onclick = quitGame;
   const rc = $("#recheck"); if (rc) rc.onclick = boot;
 }
+// Deleting an adventure asks once more, under it. It goes to saves/deleted, and Undo brings it back.
+function askDelete(item) {
+  const old = item.querySelector(".sdelask"); if (old) { old.remove(); return; }
+  const s = HELLO.saves.find(x => x.file === item.dataset.file); if (!s) return;
+  const n = (s.points || []).length;
+  const box = document.createElement("div"); box.className = "sdelask";
+  box.innerHTML = `<span>Delete ${esc(s.name)}'s adventure${n ? ` and its ${pointCount(n)}` : ""}?</span>`
+    + `<button class="ghost sm yes" type="button">Delete</button><button class="ghost sm no" type="button">Keep it</button>`;
+  item.querySelector(".srow").after(box);
+  box.querySelector(".no").onclick = () => box.remove();
+  box.querySelector(".yes").onclick = async () => {
+    try {
+      const d = await api("/api/delete", { file: s.file });
+      HELLO.saves = d.saves; renderHome();
+      toast(`Deleted ${d.name || s.name}'s adventure.`, { label: "Undo", fn: async () => {
+        try { const r = await api("/api/restore", { kept: d.kept }); HELLO.saves = r.saves; renderHome(); toast("It's back."); }
+        catch (e) { toast(e.message); }
+      } });
+    } catch (e) { toast(e.message); }
+  };
+  box.querySelector(".no").focus();
+}
+
 let pick = { cls: null, world: 0, length: "short" };
 function openCreate() {
   showTitle("create");

@@ -75,6 +75,8 @@ The game saves itself after every turn, so **Continue a tale** on the title scre
 
 Save points are kept in `saves/points/`, one folder per adventure.
 
+**Deleting an adventure:** on the title screen, click **×** next to it, then **Delete**. Its save points go with it. Changed your mind? Click **Undo** in the message that appears. Deleted adventures are kept in `saves/deleted/`, so you can still bring one back later: move its `.json` file back into `saves`, and its folder in `saves/deleted/points` (if it has one) back into `saves/points`. To get rid of them for good, delete the `saves/deleted` folder. In Terminal, choose **d) Delete an adventure** in the list of saved adventures.
+
 ### How the pictures work
 
 As it narrates, the local model also writes a few hidden words like `[SCENE forest night rain]`. The page turns those into a picture straight away, with no image model and no waiting. There are 17 kinds of place:

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 # The version of the game. Raise it on every update and add a CHANGELOG.md entry
 # (MAJOR.MINOR.PATCH: fixes -> patch, new features -> minor, breaking changes -> major).
-__version__ = "1.7.1"
+__version__ = "1.8.0"
 
 import argparse
 import copy
@@ -1228,6 +1228,44 @@ def list_points(path: Path) -> List[dict]:
     return out
 
 
+DELETED_DIR = "deleted"
+KEPT_RE = re.compile(r"[\w.-]+--deleted-\d{8}-\d{6}")
+
+
+def delete_adventure(path: Path) -> str:
+    """Delete an adventure and its save points. They are moved into saves/deleted/, not destroyed,
+    so they can be brought back. Returns the name they are kept under there."""
+    if not path.is_file():
+        raise ValueError("That adventure is already gone.")
+    trash = path.parent / DELETED_DIR
+    kept = f"{path.stem}--deleted-{datetime.now():%Y%m%d-%H%M%S}"
+    trash.mkdir(parents=True, exist_ok=True)
+    os.replace(path, trash / f"{kept}.json")
+    points = points_dir(path)
+    if points.is_dir():
+        (trash / "points").mkdir(parents=True, exist_ok=True)
+        os.replace(points, trash / "points" / kept)
+    return kept
+
+
+def restore_adventure(save_dir: Path, kept: str) -> Path:
+    """Bring back an adventure deleted with delete_adventure, under its old name."""
+    if not KEPT_RE.fullmatch(kept or ""):
+        raise ValueError("That isn't a deleted adventure.")
+    trash = save_dir / DELETED_DIR
+    source = trash / f"{kept}.json"
+    if not source.is_file():
+        raise ValueError("That deleted adventure isn't there any more.")
+    path = save_dir / (kept.rsplit("--deleted-", 1)[0] + ".json")
+    if path.exists() or points_dir(path).exists():
+        raise ValueError("An adventure with that name is already there.")
+    os.replace(source, path)
+    if (trash / "points" / kept).is_dir():
+        points_dir(path).parent.mkdir(parents=True, exist_ok=True)
+        os.replace(trash / "points" / kept, points_dir(path))
+    return path
+
+
 def delete_point(path: Path, file: str) -> None:
     read_point(path, file)  # checks the name, and that it's there
     (points_dir(path) / file).unlink()
@@ -2313,30 +2351,42 @@ def new_game(save_dir: Path) -> Tuple[dict, Path]:
 
 
 def choose_game(save_dir: Path, force_new: bool) -> Tuple[dict, Path]:
-    saves = sorted(save_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True) \
-        if save_dir.exists() else []
-    if not saves or force_new:
-        return new_game(save_dir)
-    print(paint("\n  Saved adventures:", BOLD))
-    loaded = []
-    for p in saves[:9]:
-        try:
-            g = json.loads(p.read_text(encoding="utf-8"))
-            c = g["character"]
-            label = (f"{c['name']} the {c['class']}, level {c['level']}"
-                     + (f", {g['location']}" if g.get("location") else ""))
-            when = g.get("saved", "")[:16].replace("T", " ")
-            loaded.append((g, p))
-            print(f"  {len(loaded)}) {label}  " + paint(when, DIM))
-        except (ValueError, KeyError, OSError):
+    while True:
+        saves = sorted(save_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True) \
+            if save_dir.exists() else []
+        if not saves or force_new:
+            return new_game(save_dir)
+        print(paint("\n  Saved adventures:", BOLD))
+        loaded = []
+        for p in saves[:9]:
+            try:
+                g = json.loads(p.read_text(encoding="utf-8"))
+                c = g["character"]
+                label = (f"{c['name']} the {c['class']}, level {c['level']}"
+                         + (f", {g['location']}" if g.get("location") else ""))
+                when = g.get("saved", "")[:16].replace("T", " ")
+                loaded.append((g, p))
+                print(f"  {len(loaded)}) {label}  " + paint(when, DIM))
+            except (ValueError, KeyError, OSError):
+                continue
+        print("  n) New adventure")
+        print("  d) Delete an adventure")
+        pick = ask("  > ", "1").lower()
+        if pick == "d":
+            which = ask("  Delete which one? (its number, or Enter to cancel) > ")
+            if which.isdigit() and 1 <= int(which) <= len(loaded):
+                g, p = loaded[int(which) - 1]
+                c, n = g["character"], len(list_points(p))
+                points = f" and its {n} save point{'' if n == 1 else 's'}" if n else ""
+                if ask(f"  Delete {c['name']} the {c['class']}{points}? [y/N] > ", "n").lower().startswith("y"):
+                    delete_adventure(p)
+                    print(paint(f"  Deleted. It's kept in {save_dir / DELETED_DIR} in case you change your mind.", DIM))
             continue
-    print("  n) New adventure")
-    pick = ask("  > ", "1")
-    if pick.isdigit() and 1 <= int(pick) <= len(loaded):
-        game, path = loaded[int(pick) - 1]
-        game.setdefault("pending", [])
-        return game, path
-    return new_game(save_dir)
+        if pick.isdigit() and 1 <= int(pick) <= len(loaded):
+            game, path = loaded[int(pick) - 1]
+            game.setdefault("pending", [])
+            return game, path
+        return new_game(save_dir)
 
 
 def main() -> None:

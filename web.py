@@ -463,6 +463,17 @@ class Handler(BaseHTTPRequestHandler):
                     app.session.save()
                 self._send_json({"ok": True})
                 threading.Thread(target=self.httpd.shutdown, daemon=True).start()
+            elif path == "/api/delete":
+                where = app.save_path(str(body.get("file", "")))
+                if app.session is not None and app.session.path == where:
+                    app.session = None  # it is the open one: close it first
+                name = json.loads(where.read_text(encoding="utf-8"))["character"]["name"] \
+                    if where.is_file() else ""
+                kept = dm.delete_adventure(where)
+                self._send_json({"saves": app.saves(), "kept": kept, "name": name})
+            elif path == "/api/restore":
+                dm.restore_adventure(app.save_dir, str(body.get("kept", "")))
+                self._send_json({"saves": app.saves()})
             elif path == "/api/leave":
                 if app.session:
                     app.session.save()
