@@ -85,7 +85,7 @@ tavern · room · cave · dungeon · temple · castle · ruins · town · city �
 
 Each can be at dawn, day, dusk or night, in clear weather, rain, snow, fog or storm. The mood (calm, tense, danger, mystery or wonder) tints the picture. If the model forgets the scene words, the engine guesses them from the place name and the story text. "Thornwood" becomes a forest and "Ravenhold" a castle.
 
-The pictures are deliberately simple silhouettes, so most of the detail is still yours to imagine. Each place is drawn from its name, so it looks the same every time you come back.
+The pictures are deliberately simple silhouettes of the place alone, with no characters in them, so most of the detail is still yours to imagine. Each place is drawn from its name, so it looks the same every time you come back.
 
 Opening `ui.html` directly (double-click it) shows a **preview** with sample scenes, so you can see the look without the game running.
 

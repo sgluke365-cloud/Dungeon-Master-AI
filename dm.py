@@ -18,7 +18,7 @@ from __future__ import annotations
 
 # The version of the game. Raise it on every update and add a CHANGELOG.md entry
 # (MAJOR.MINOR.PATCH: fixes -> patch, new features -> minor, breaking changes -> major).
-__version__ = "1.8.0"
+__version__ = "1.8.1"
 
 import argparse
 import copy

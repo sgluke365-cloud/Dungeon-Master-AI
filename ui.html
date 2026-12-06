@@ -1058,28 +1058,22 @@ const INT = {
   },
 };
 
-function heroFig(x, y, s, c) {
-  return `<g transform="translate(${f1(x)},${f1(y)}) scale(${s})"><path fill="${c}" d="M-9,0 L-6.5,-25 Q-8,-35 0,-37.5 Q8,-35 6.5,-25 L10,0 Z"/><circle cx="0" cy="-41" r="5.6" fill="${c}"/><path fill="${c}" d="M-6,-42 Q0,-53 6,-42 Z"/><line x1="7" y1="-24" x2="12" y2="-17" stroke="${c}" stroke-width="1.5"/><rect x="9.5" y="-17" width="5" height="7" rx="1" fill="#ffd27a"/></g>`;
-}
-
+// The picture shows only the place (since 1.8.1): no figure for the player's character.
+// Each painter still returns where a figure would stand ({ g, hx, s, c }), unused for now.
 function paintScene(sc, seed) {
   const id = "p" + (++paintCount) + "_";
   const rng = rng32(hash((seed || "") + "|" + sc.terrain));
   const P = palette(sc);
-  const L = { defs: [], bg: [], far: [], water: [], mid: [], near: [], front: [], glow: [], hero: "" };
-  let res;
-  if (INT[sc.terrain]) res = INT[sc.terrain](L, P, sc, rng, id);
-  else { drawSky(L, P, sc, rng, id); res = (TER[sc.terrain] || TER.plains)(L, P, sc, rng, id); }
-  const hs = res.s || 1, hc = res.c || P.front, hx = res.hx, hy = res.g.yAt(hx) + 2;
-  L.hero = heroFig(hx, hy, hs, hc);
-  L.glow.push(`<circle cx="${f1(hx + 12 * hs)}" cy="${f1(hy - 13 * hs)}" r="${f1(46 * hs)}" fill="url(#${id}gw)" opacity=".9" class="fl"/>`);
+  const L = { defs: [], bg: [], far: [], water: [], mid: [], near: [], front: [], glow: [] };
+  if (INT[sc.terrain]) INT[sc.terrain](L, P, sc, rng, id);
+  else { drawSky(L, P, sc, rng, id); (TER[sc.terrain] || TER.plains)(L, P, sc, rng, id); }
   const g = c => `fill="${c}" stroke="${c}" stroke-width="0"`;
   return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMax slice" xmlns="http://www.w3.org/2000/svg"><defs>
 <radialGradient id="${id}gw"><stop offset="0" stop-color="#ffd590" stop-opacity=".95"/><stop offset=".3" stop-color="#ffb35c" stop-opacity=".42"/><stop offset="1" stop-color="#ff9a3c" stop-opacity="0"/></radialGradient>
 <radialGradient id="${id}gf"><stop offset="0" stop-color="#ffc070"/><stop offset=".25" stop-color="#ff7a2e" stop-opacity=".55"/><stop offset="1" stop-color="#ff5a1f" stop-opacity="0"/></radialGradient>
 <radialGradient id="${id}gc"><stop offset="0" stop-color="#e6eeff" stop-opacity=".7"/><stop offset=".35" stop-color="#b9c8ef" stop-opacity=".18"/><stop offset="1" stop-color="#9fb0dd" stop-opacity="0"/></radialGradient>
 <filter id="${id}blur" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="16"/></filter>${L.defs.join("")}</defs>
-${L.bg.join("")}<g ${g(P.far)}>${L.far.join("")}</g>${L.water.join("")}<g ${g(P.mid)}>${L.mid.join("")}</g><g ${g(P.near)}>${L.near.join("")}</g><g ${g(P.front)}>${L.front.join("")}</g>${L.hero}<g style="mix-blend-mode:screen">${L.glow.join("")}</g></svg>`;
+${L.bg.join("")}<g ${g(P.far)}>${L.far.join("")}</g>${L.water.join("")}<g ${g(P.mid)}>${L.mid.join("")}</g><g ${g(P.near)}>${L.near.join("")}</g><g ${g(P.front)}>${L.front.join("")}</g><g style="mix-blend-mode:screen">${L.glow.join("")}</g></svg>`;
 }
 
 /* =====================================================================

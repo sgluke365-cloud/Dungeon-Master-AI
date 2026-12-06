@@ -6,6 +6,11 @@ Versions are MAJOR.MINOR.PATCH. PATCH is for bug fixes and small tweaks. MINOR a
 
 To see which version you have, run `python3 dm.py --version`.
 
+## [1.8.1] - 2026-12-06
+
+### Changed
+- The scene picture now shows only the place. The small figure of your character holding a lantern, and the glow around it, are no longer drawn, in the game and on the title screen.
+
 ## [1.8.0] - 2026-12-06
 
 ### Added
